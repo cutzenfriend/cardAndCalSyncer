@@ -24,6 +24,7 @@ from fastapi.templating import Jinja2Templates
 
 from auth import COOKIE_NAME, REMEMBER_AGE, Auth
 from db import Database
+import runner as runner_mod
 from runner import ROLLING_LOG, Runner
 from store import ConfigStore
 
@@ -81,6 +82,21 @@ async def _scheduler() -> None:
         await asyncio.sleep(interval)
 
 
+def _housekeeping() -> None:
+    """Prune run history and hand SQLite's free pages back to the filesystem.
+
+    Pruning on its own never shrinks the file: SQLite reuses freed pages in
+    place, so a database pruned on every run still sits at its high-water mark.
+    """
+    try:
+        runner.prune()
+        freed = db.vacuum()
+        if freed:
+            log.info("housekeeping: reclaimed %d KB from the database", freed // 1024)
+    except Exception:
+        log.exception("Housekeeping failed")
+
+
 async def _counts_scheduler() -> None:
     """Run one item-count check per day, at the configured local hour.
 
@@ -102,6 +118,7 @@ async def _counts_scheduler() -> None:
                 counts_mod.mark_daily(today)       # before the run: never loop on failure
                 log.info("counts: daily check (hour %02d)", hour)
                 await runner.count_items(trigger="scheduled")
+                _housekeeping()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -119,6 +136,7 @@ async def lifespan(app: FastAPI):
             log.info("Admin created from ADMIN_USERNAME/ADMIN_PASSWORD")
     task = asyncio.create_task(_scheduler())
     _bg_tasks.add(task)
+    _housekeeping()                       # one pass on boot, then daily
     ctask = asyncio.create_task(_counts_scheduler())
     _bg_tasks.add(ctask)
     log.info("%s started – data dir: %s", APP_NAME, DATA_DIR)
@@ -451,7 +469,8 @@ def api_get_config(_: str = Depends(require_api)):
 @app.post("/api/config")
 async def api_save_config(request: Request, _: str = Depends(require_api)):
     body = await request.json()
-    allowed = {k: body[k] for k in ("interval_seconds", "sync_enabled", "base_url", "alerts", "counts") if k in body}
+    allowed = {k: body[k] for k in ("interval_seconds", "sync_enabled", "base_url", "alerts", "counts",
+                                      "housekeeping") if k in body}
     cfg = store.save(allowed)
     return {"ok": True, "ready": _ready_to_sync(cfg)}
 
@@ -732,12 +751,53 @@ async def api_toggle(request: Request, _: str = Depends(require_api)):
     return {"ok": True, "sync_enabled": enabled}
 
 
+# Reading the whole rolling log to show its last page would pull the entire
+# file through memory on every poll of the auto-refreshing Logs view.
+TAIL_WINDOW = 512 * 1024
+
+
+def tail_lines(path: str, lines: int, window: int = TAIL_WINDOW) -> str:
+    """The last `lines` lines of a file, read from the end."""
+    with open(path, "rb") as f:
+        size = f.seek(0, os.SEEK_END)
+        f.seek(max(0, size - window))
+        chunk = f.read()
+    if size > window:                      # drop the partial first line
+        chunk = chunk.split(b"\n", 1)[-1]
+    text = chunk.decode("utf-8", "replace")
+    return "\n".join(text.splitlines()[-lines:])
+
+
 @app.get("/api/logs", response_class=PlainTextResponse)
 def api_logs(lines: int = 400, _: str = Depends(require_api)):
     if not os.path.exists(ROLLING_LOG):
         return "No logs yet."
-    with open(ROLLING_LOG, encoding="utf-8", errors="replace") as f:
-        return "".join(f.readlines()[-lines:])
+    return tail_lines(ROLLING_LOG, max(1, min(5000, lines)))
+
+
+@app.get("/api/housekeeping")
+def api_housekeeping(_: str = Depends(require_api)):
+    """What the stored history currently costs on disk."""
+    hk = runner_mod.housekeeping(store.get())
+    logs = []
+    for i in range(0, hk["log_keep"] + 1):
+        p = ROLLING_LOG if i == 0 else f"{ROLLING_LOG}.{i}"
+        try:
+            logs.append(os.path.getsize(p))
+        except OSError:
+            pass
+    size = db.size()
+    return {"db_bytes": size["bytes"], "db_free": size["free"],
+            "log_bytes": sum(logs), "log_files": len(logs),
+            "runs": db.count_runs(), "settings": hk}
+
+
+@app.post("/api/housekeeping/vacuum")
+def api_vacuum(_: str = Depends(require_api)):
+    """Hand the database's free pages back to the filesystem."""
+    runner.prune()
+    freed = db.vacuum(min_free_ratio=0.0)
+    return {"ok": True, "freed_bytes": freed, "db_bytes": db.size()["bytes"]}
 
 
 @app.get("/health")

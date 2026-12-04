@@ -31,6 +31,10 @@ parses its output into a SQLite DB and shows everything in the browser.
   (e.g. `iCloud 412 vs Google 412 — in sync`, or `Δ +3`) plus totals per platform; written to the run log too.
   Runs **once a day on its own** (hour configurable) and **alerts** when the two sides of a mapping
   hold a different number of items — and once more when that is fixed
+- **Housekeeping** keeps `/data` and `/logs` bounded on their own: the rolling vdirsyncer log
+  rotates at a size you set, run history is capped, and the SQLite database is compacted so
+  deleted history is actually handed back to the disk. All of it under *Configuration → Housekeeping*,
+  with a *Clean up* button for right now
 - **Healthcheck**, logs in `docker logs` and a file, bind mounts, non-root container
 
 ## Screenshots
@@ -202,6 +206,7 @@ Set these in the `environment:` block of your compose file (all optional):
 | `SYNC_INTERVAL` | start interval in seconds (changeable in the UI) |
 | `LOG_LEVEL` | `INFO` (default) / `DEBUG` |
 | `TZ` | timezone for the daily item-count check's hour (container default is UTC), e.g. `Europe/Berlin` |
+| `CACS_LOG` | path of the rolling vdirsyncer log (default `/logs/vdirsyncer.log`) |
 
 ## Architecture
 

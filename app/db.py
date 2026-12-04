@@ -1,6 +1,7 @@
 """SQLite store for sync runs and activities."""
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -49,6 +50,7 @@ CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at);
 
 class Database:
     def __init__(self, path: str):
+        self.path = path
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -207,7 +209,57 @@ class Database:
 
     def prune_runs(self, keep: int = 500) -> None:
         """Delete runs older than the newest `keep` (activities via cascade)."""
+        keep = max(10, int(keep or 500))
         with self._cursor() as cur:
             cur.execute(
                 "DELETE FROM runs WHERE id NOT IN "
                 "(SELECT id FROM runs ORDER BY id DESC LIMIT ?)", (keep,))
+
+    def count_runs(self) -> int:
+        with self._cursor() as cur:
+            return int(cur.execute("SELECT COUNT(*) FROM runs").fetchone()[0])
+
+    # --- file size -----------------------------------------------------------
+    def size(self) -> dict[str, int]:
+        """What the database costs on disk, and how much of that is recoverable.
+
+        `bytes` counts the WAL alongside the main file, because that is what the
+        volume actually holds. `free` is the space a VACUUM would hand back:
+        SQLite keeps the pages a DELETE frees inside the file and reuses them, so
+        a database pruned on every run still grows to its high-water mark and
+        stays there."""
+        with self._cursor() as cur:
+            page = cur.execute("PRAGMA page_size").fetchone()[0]
+            total = cur.execute("PRAGMA page_count").fetchone()[0]
+            freed = cur.execute("PRAGMA freelist_count").fetchone()[0]
+        disk = 0
+        for suffix in ("", "-wal"):
+            try:
+                disk += os.path.getsize(self.path + suffix)
+            except OSError:
+                pass
+        return {"bytes": disk, "free": freed * page, "live": (total - freed) * page}
+
+    def vacuum(self, min_free_ratio: float = 0.25) -> int:
+        """Hand unused space back to the filesystem. Returns the bytes freed.
+
+        Two things hold space: pages freed by DELETE, which only a VACUUM
+        returns, and the write-ahead log, which only a checkpoint truncates. A
+        VACUUM in WAL mode writes the compacted database into the WAL, so
+        without the checkpoint afterwards the file on disk does not shrink at
+        all — it grows. Both steps, in that order."""
+        before = self.size()["bytes"]
+        with self._lock:
+            self._conn.commit()
+            # Cheap, and the WAL can outgrow the database on its own.
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            page = self._conn.execute("PRAGMA page_size").fetchone()[0]
+            total = self._conn.execute("PRAGMA page_count").fetchone()[0]
+            freed = self._conn.execute("PRAGMA freelist_count").fetchone()[0]
+            if total and freed / total >= min_free_ratio:
+                # VACUUM cannot run inside a transaction.
+                self._conn.commit()
+                self._conn.execute("VACUUM")
+                self._conn.commit()
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return max(0, before - self.size()["bytes"])

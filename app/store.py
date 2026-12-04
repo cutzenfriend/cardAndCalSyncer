@@ -35,6 +35,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "alerts": {"apprise_urls": [], "on_failure": True, "on_recovery": True,
                "on_drift": True},
     "counts": {"daily": True, "hour": 3},
+    # Housekeeping: how much history to keep so /data and /logs stay bounded.
+    "housekeeping": {"log_max_mb": 8, "log_keep": 2, "keep_runs": 500,
+                     "run_log_kb": 256},
 }
 
 

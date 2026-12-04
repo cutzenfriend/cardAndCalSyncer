@@ -24,8 +24,76 @@ log = logging.getLogger("cacs.runner")
 
 CONFIG_FILE = "/config/vdirsyncer.conf"
 DISCOVER_CONF = "/config/.discover.conf"
-ROLLING_LOG = "/logs/vdirsyncer.log"
+# /logs is the container's bind mount; CACS_LOG moves it for other layouts.
+ROLLING_LOG = os.environ.get("CACS_LOG", "/logs/vdirsyncer.log")
 LINE_CAP = 16384  # max chars kept per output line (truncate huge base64 dumps)
+
+# Housekeeping defaults, overridden per install from config["housekeeping"].
+HK_DEFAULTS = {"log_max_mb": 8, "log_keep": 2, "keep_runs": 500, "run_log_kb": 256}
+
+
+def _bounded(value: Any, lo: int, hi: int, fallback: int) -> int:
+    """An int inside [lo, hi]. Anything unusable falls back — cacs.json can be
+    hand-edited, and this runs on every sync."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    return max(lo, min(hi, n))
+
+
+def housekeeping(cfg: dict) -> dict:
+    """The housekeeping settings, clamped to values that cannot break the app."""
+    hk = dict(HK_DEFAULTS)
+    got = cfg.get("housekeeping")
+    if isinstance(got, dict):
+        hk.update(got)
+    return {
+        "log_max_mb": _bounded(hk.get("log_max_mb"), 1, 512, 8),
+        "log_keep": _bounded(hk.get("log_keep"), 0, 10, 2),
+        "keep_runs": _bounded(hk.get("keep_runs"), 10, 100000, 500),
+        "run_log_kb": _bounded(hk.get("run_log_kb"), 16, 8192, 256),
+    }
+
+
+def rotate_log(path: str, max_mb: int, keep: int) -> bool:
+    """Start a fresh log file once the current one passes max_mb.
+
+    Called before a run opens the file, so no writer holds it. `keep` older
+    generations are kept as <path>.1 … <path>.<keep>; the oldest is dropped.
+    Returns True when a rotation happened."""
+    try:
+        if os.path.getsize(path) < max_mb * 1024 * 1024:
+            return False
+    except OSError:
+        return False
+    try:
+        if keep <= 0:
+            os.remove(path)
+            return True
+        for i in range(keep, 0, -1):
+            src = path if i == 1 else f"{path}.{i - 1}"
+            dst = f"{path}.{i}"
+            if os.path.exists(src):
+                os.replace(src, dst)
+        return True
+    except OSError:
+        log.exception("Could not rotate %s", path)
+        return False
+
+
+def join_log(lines: list[str], kb: int) -> str:
+    """One run's output for the database, capped at kb kilobytes.
+
+    Keeps the tail: when vdirsyncer fails it says why on its way out, and a
+    verbose diagnose run can otherwise store megabytes per run."""
+    text = "\n".join(lines)
+    cap = kb * 1024
+    if len(text) <= cap:
+        return text
+    cut = text[-cap:]
+    dropped = len(text) - len(cut)
+    return f"[CaCs] {dropped} earlier characters omitted — see the full log\n…{cut}"
 
 
 def _now() -> str:
@@ -93,6 +161,14 @@ class Runner:
         self.busy_what: str | None = None
         self._op_task: asyncio.Task | None = None
 
+    def _run_log(self, lines: list[str]) -> str:
+        """The run's output as stored in the database, capped per config."""
+        return join_log(lines, housekeeping(self.store.get())["run_log_kb"])
+
+    def prune(self) -> None:
+        """Drop run history past the configured cap."""
+        self.db.prune_runs(housekeeping(self.store.get())["keep_runs"])
+
     # --- subprocess --------------------------------------------------------
     async def _exec(self, cmd: list[str], secret_env: dict[str, str],
                     run_id: int, idle_timeout: int = 300) -> tuple[int, list[str]]:
@@ -105,6 +181,8 @@ class Runner:
         env["OAUTHLIB_RELAX_TOKEN_SCOPE"] = "1"
         lines: list[str] = []
         os.makedirs(os.path.dirname(ROLLING_LOG), exist_ok=True)
+        hk = housekeeping(self.store.get())
+        rotate_log(ROLLING_LOG, hk["log_max_mb"], hk["log_keep"])
         with open(ROLLING_LOG, "a", encoding="utf-8") as rl:
             rl.write(f"\n===== run #{run_id} :: {' '.join(cmd[3:])} :: {_now()} =====\n")
             proc = await asyncio.create_subprocess_exec(
@@ -396,9 +474,9 @@ class Runner:
             run_id, status=status, finished_at=_now(), rc=rc,
             n_create=counts["create"], n_update=counts["update"],
             n_delete=counts["delete"], n_errors=n_errors,
-            log=skip_note + "\n".join(lines),
+            log=skip_note + self._run_log(lines),
         )
-        self.db.prune_runs()
+        self.prune()
 
         self._maybe_alert(cfg, status, prev_status, run_id, parsed, rc)
 
@@ -448,7 +526,7 @@ class Runner:
                                    finished_at=_now(), rc=0 if ok else -1,
                                    n_create=0, n_update=0, n_delete=0,
                                    n_errors=0 if ok else 1, log=text)
-                self.db.prune_runs()
+                self.prune()
                 return {"run_id": run_id, **res}
             except Exception as exc:
                 if run_id is not None:
@@ -490,7 +568,7 @@ class Runner:
                     self.db.finish_run(run_id, status="success", finished_at=_now(), rc=0,
                                        n_create=0, n_update=0, n_delete=0, n_errors=0,
                                        log=res.get("error") or summ or "probe done")
-                    self.db.prune_runs()
+                    self.prune()
                     return {"mode": "probe", "run_id": run_id, **res}
 
                 # Calendars (and anything else): capture the first failing item's
@@ -507,8 +585,8 @@ class Runner:
                 block, reason = _first_failure_block(lines)
                 self.db.finish_run(run_id, status="success", finished_at=_now(), rc=rc,
                                    n_create=0, n_update=0, n_delete=0, n_errors=0,
-                                   log="\n".join(lines))
-                self.db.prune_runs()
+                                   log=self._run_log(lines))
+                self.prune()
                 return {"mode": "capture", "run_id": run_id,
                         "reason": reason or "no failing upload captured",
                         "detail": block or "\n".join(lines[-80:])}
@@ -729,7 +807,7 @@ class Runner:
         self.db.finish_run(
             run_id, status=status, finished_at=_now(), rc=rc,
             n_create=0, n_update=0, n_delete=0, n_errors=0 if ok else 1,
-            log="\n".join(lines),
+            log=self._run_log(lines),
         )
 
         def colls_for(sn: str) -> list[dict[str, str]]:

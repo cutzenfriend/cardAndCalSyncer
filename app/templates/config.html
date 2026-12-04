@@ -82,6 +82,47 @@
     <div class="gc"><input type="number" id="cnt_hour" min="0" max="23" step="1" aria-label="Hour of the daily check">
       <span class="muted">o'clock</span></div>
   </div>
+</section>
+
+<div class="sectionhead">
+  <h2>Housekeeping</h2>
+  <span class="note-inline" id="hkuse">&nbsp;</span>
+</div>
+<section class="group">
+  <div class="gr narrowkeep">
+    <div class="gl"><div class="gt">Start a new log file at (MB)</div>
+      <div class="gs">The running log of what vdirsyncer printed. Past this size CaCs
+        starts a fresh file.</div></div>
+    <div class="gc"><input type="number" id="hk_logmb" min="1" max="512" step="1"
+      aria-label="Log file size limit in megabytes"></div>
+  </div>
+  <div class="gr narrowkeep">
+    <div class="gl"><div class="gt">Older log files to keep</div>
+      <div class="gs">Zero throws the old file away instead of keeping it alongside
+        the current one.</div></div>
+    <div class="gc"><input type="number" id="hk_logkeep" min="0" max="10" step="1"
+      aria-label="Number of older log files to keep"></div>
+  </div>
+  <div class="gr narrowkeep">
+    <div class="gl"><div class="gt">Runs to keep</div>
+      <div class="gs">Older runs are deleted with their activity entries. The dashboard
+        totals are summed from what is left.</div></div>
+    <div class="gc"><input type="number" id="hk_runs" min="10" max="100000" step="10"
+      aria-label="Number of runs to keep"></div>
+  </div>
+  <div class="gr narrowkeep">
+    <div class="gl"><div class="gt">Output stored per run (KB)</div>
+      <div class="gs">What a single run's page shows. Past this, the beginning is
+        dropped — a failure explains itself at the end.</div></div>
+    <div class="gc"><input type="number" id="hk_runlog" min="16" max="8192" step="16"
+      aria-label="Stored output per run in kilobytes"></div>
+  </div>
+  <div class="gr wrapfoot">
+    <div class="gl"><div class="gt">Clean up now</div>
+      <div class="gs" id="hkmsg">Applies the limits above right away and hands the
+        database's free space back to the disk.</div></div>
+    <div class="gc"><button class="btn" id="hkbtn" onclick="cleanUp()">Clean up</button></div>
+  </div>
   <div class="gr wrapfoot">
     <div class="gl"><div class="gs" id="genmsg">&nbsp;</div></div>
     <div class="gc"><button class="btn primary" id="save-general" onclick="saveGeneral()">Save changes</button></div>
@@ -163,7 +204,14 @@ function fillGeneral(){
   $('al_drift').checked=CFG.alerts.on_drift!==false;
   const C=CFG.counts||{}; $('cnt_daily').checked=C.daily!==false;
   $('cnt_hour').value=(C.hour==null?3:C.hour);
-  ['interval','enabled','baseurl','apprise','al_fail','al_rec','al_drift','cnt_daily','cnt_hour']
+  const H=CFG.housekeeping||{};
+  $('hk_logmb').value  = H.log_max_mb==null ? 8   : H.log_max_mb;
+  $('hk_logkeep').value= H.log_keep==null   ? 2   : H.log_keep;
+  $('hk_runs').value   = H.keep_runs==null  ? 500 : H.keep_runs;
+  $('hk_runlog').value = H.run_log_kb==null ? 256 : H.run_log_kb;
+  showUsage();
+  ['interval','enabled','baseurl','apprise','al_fail','al_rec','al_drift','cnt_daily','cnt_hour',
+   'hk_logmb','hk_logkeep','hk_runs','hk_runlog']
     .forEach(id=>{ const el=$(id);
       const ev=(el.type==='checkbox'||el.tagName==='SELECT')?'change':'input';
       el.addEventListener(ev, generalDirty); });
@@ -176,11 +224,46 @@ async function saveGeneral(){
               on_drift:$('al_drift').checked};
   CFG.counts={daily:$('cnt_daily').checked,
               hour:Math.max(0,Math.min(23,parseInt($('cnt_hour').value)||0))};
+  const clamp=(v,lo,hi,dflt)=>Math.max(lo,Math.min(hi,parseInt(v)||dflt));
+  CFG.housekeeping={log_max_mb:clamp($('hk_logmb').value,1,512,8),
+                    log_keep:Math.max(0,Math.min(10,parseInt($('hk_logkeep').value)||0)),
+                    keep_runs:clamp($('hk_runs').value,10,100000,500),
+                    run_log_kb:clamp($('hk_runlog').value,16,8192,256)};
   try{ await api('/api/config',{method:'POST',body:JSON.stringify(
         {interval_seconds:CFG.interval_seconds,sync_enabled:CFG.sync_enabled,
-         base_url:CFG.base_url,alerts:CFG.alerts,counts:CFG.counts})});
-       $('genmsg').textContent='Saved'; generalClean(); }
+         base_url:CFG.base_url,alerts:CFG.alerts,counts:CFG.counts,
+         housekeeping:CFG.housekeeping})});
+       $('genmsg').textContent='Saved'; generalClean(); showUsage(); }
   catch(e){ $('genmsg').textContent=e.message; }
+}
+
+// --- housekeeping: what the history costs, and a way to reclaim it -----
+function hkSize(b){
+  if(b==null) return '—';
+  if(!b) return '0 KB';
+  if(b < 1024*1024) return Math.max(1,Math.round(b/1024))+' KB';
+  return (b/1024/1024).toFixed(b < 10*1024*1024 ? 1 : 0)+' MB';
+}
+async function showUsage(){
+  try{
+    const r=await api('/api/housekeeping');
+    const free=r.db_free>256*1024 ? ' ('+hkSize(r.db_free)+' reclaimable)' : '';
+    $('hkuse').textContent='Database '+hkSize(r.db_bytes)+free
+      +' · logs '+hkSize(r.log_bytes)
+      +' · '+r.runs+' run'+(r.runs===1?'':'s')+' kept';
+  }catch(e){ $('hkuse').textContent=''; }
+}
+async function cleanUp(){
+  const b=$('hkbtn'), msg=$('hkmsg'), old=b.textContent;
+  b.disabled=true; b.textContent='Cleaning…';
+  try{
+    const r=await api('/api/housekeeping/vacuum',{method:'POST',body:'{}'});
+    msg.textContent = r.freed_bytes
+      ? 'Reclaimed '+hkSize(r.freed_bytes)+'. The database is now '+hkSize(r.db_bytes)+'.'
+      : 'Nothing to reclaim — the database is already compact.';
+    showUsage();
+  }catch(e){ msg.textContent=e.message; }
+  finally{ b.disabled=false; b.textContent=old; }
 }
 async function testAlert(){
   const urls=$('apprise').value.split('\n').map(s=>s.trim()).filter(Boolean);
