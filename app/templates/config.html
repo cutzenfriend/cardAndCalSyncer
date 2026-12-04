@@ -449,8 +449,8 @@ function renderMap(pid){
       `${lbl?'<div class="gs">'+esc(c[0])+'</div>':''}</td>`+
       `<td data-label="A"><span class="uid" title="${esc(c[1])}">${esc(c[1])}</span></td>`+
       `<td data-label="B"><span class="uid" title="${esc(c[2])}">${esc(c[2])}</span></td>`+
-      `<td data-label="Direction"><div class="row gap wrap">${dirSel}${confSel}</div></td>`+
-      `<td data-label=""><div class="row gap wrap">`+
+      `<td data-label="Direction"><div class="stack">${dirSel}${confSel}</div></td>`+
+      `<td data-label="" class="acts-cell"><div class="rowacts">`+
       `<button class="btn small" onclick="syncMapping('${pid}',${i})">Sync</button>`+
       `<button class="btn small" onclick="diagnoseMapping('${pid}',${i})" title="Run one verbose sync and show why the server rejects an item">Diagnose</button>`+
       `<button class="btn small danger" onclick="delMap('${pid}',${i})">Remove</button>`+

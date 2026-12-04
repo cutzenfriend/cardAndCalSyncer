@@ -35,6 +35,11 @@ parses its output into a SQLite DB and shows everything in the browser.
 
 ## Screenshots
 
+**Dashboard** — the last run, what has changed so far, and the real item count on both
+sides of every mapping, with the ones that drifted apart called out:
+
+![CaCs dashboard](docs/dashboard.png)
+
 **Activity feed** — every change with its action, calendar, source → target and the resolved item title:
 
 ![CaCs activity feed](docs/activity.png)

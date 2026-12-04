@@ -160,9 +160,10 @@
       if(!(r.rows||[]).length) return;
       renderCounts(r);
       const drift=(r.rows||[]).filter(x=>x.match===false).length;
-      msg.textContent='Checked '+(r.checked_at||'')
+      msg.innerHTML='Checked <span class="ts">'+cEsc(r.checked_at||'')+'</span>'
         +(r.trigger==='scheduled'?' (daily check)':'')
         +(drift?' — '+drift+' out of sync':'');
+      fmtStamps(msg);
     }catch(e){}
   }
   async function loadCounts(){
