@@ -12,6 +12,7 @@ from typing import Any
 import alerts
 import clear as clear_mod
 import confgen
+import counts as counts_mod
 import diagnose as diag_mod
 import enrich
 import fixuids
@@ -417,6 +418,40 @@ class Runner:
             "counts": counts, "errors": parsed.errors, "warnings": parsed.warnings,
             "skipped": len(parsed.skipped),
         }
+
+    # --- item counts (read-only inventory) ---------------------------------
+    async def count_items(self, pair: str | None = None) -> dict[str, Any]:
+        """Count the items present on both sides of every mapping, so the UI and
+        the logs show the real stock (e.g. 412 contacts on iCloud vs Google)."""
+        async with self._lock:
+            self.busy = True
+            self.busy_since = time.time()
+            self._op_task = asyncio.current_task()
+            run_id = None
+            try:
+                run_id = self.db.start_run("counts", pair, "manual", _now())
+                res = await asyncio.wait_for(
+                    counts_mod.count_pairs(self.store, pair), timeout=600)
+                text = counts_mod.summary_text(res)
+                ok = not res.get("error")
+                for line in text.splitlines():
+                    log.info("counts: %s", line)
+                self.db.finish_run(run_id, status="success" if ok else "failed",
+                                   finished_at=_now(), rc=0 if ok else -1,
+                                   n_create=0, n_update=0, n_delete=0,
+                                   n_errors=0 if ok else 1, log=text)
+                self.db.prune_runs()
+                return {"run_id": run_id, **res}
+            except Exception as exc:
+                if run_id is not None:
+                    self.db.finish_run(run_id, status="failed", finished_at=_now(), rc=-1,
+                                       n_create=0, n_update=0, n_delete=0, n_errors=1,
+                                       log=f"Counting failed: {exc}")
+                raise
+            finally:
+                self.busy = False
+                self.busy_since = None
+                self._op_task = None
 
     # --- diagnose a failing upload ----------------------------------------
     async def diagnose(self, pair: str, collection: str) -> dict[str, Any]:

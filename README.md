@@ -27,6 +27,8 @@ parses its output into a SQLite DB and shows everything in the browser.
 - **Fully configurable in the UI**: accounts, pairs, discovery, mappings, interval
 - **Login** with "stay signed in" and a guided first-time setup
 - **Alerts** via [Apprise](https://github.com/caronc/apprise) (email, ntfy, Telegram, Discord …)
+- **Item counts** (Dashboard → *Count now*): lists both sides of every mapping and shows the real stock
+  (e.g. `iCloud 412 vs Google 412 — in sync`, or `Δ +3`) plus totals per platform; written to the run log too
 - **Healthcheck**, logs in `docker logs` and a file, bind mounts, non-root container
 
 ## Screenshots
@@ -142,7 +144,7 @@ the copy-paste.) The token is refreshed automatically afterwards — one-time st
 
 | Page | Content |
 |---|---|
-| **Dashboard** | status, next run, totals, recent runs & activity, manual sync, pause |
+| **Dashboard** | status, next run, totals, recent runs & activity, manual sync, pause, and **Item counts** — how many items each side of every mapping actually holds, with per-platform totals |
 | **Activity** | each object: time · action (created/updated/deleted) · pair · **calendar name** · **source → target** · item (title + date when resolvable, else UID). Filter by action/pair/time window, clear the log, and **Resolve names** to backfill titles by matching UIDs against the calendars |
 | **Runs** | every sync/discover with counts, status, rc and the full log |
 | **Logs** | live tail of `vdirsyncer.log` |

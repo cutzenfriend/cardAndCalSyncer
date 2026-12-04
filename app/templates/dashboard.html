@@ -28,6 +28,13 @@ under <a href="/config">Configuration</a>.</div>
   <div class="card"><div class="k">Deleted</div><div class="v">{{ status.totals['delete'] }}</div></div>
 </section>
 
+<h2>Item counts</h2>
+<div class="row gap wrap">
+  <button class="btn" id="cntbtn" onclick="loadCounts()">Count now</button>
+  <span id="cntmsg" class="muted">Lists both sides of every mapping — the real stock, and any drift between them.</span>
+</div>
+<div id="counts"></div>
+
 <h2>Recent runs</h2>
 <table class="tbl">
   <thead><tr><th>#</th><th>Time</th><th>Trigger</th><th>Status</th><th>+ ~ −</th><th>Errors</th></tr></thead>
@@ -55,6 +62,42 @@ under <a href="/config">Configuration</a>.</div>
     if(!confirm('Reset the Created/Updated/Deleted totals to 0? Run history is kept (past runs will show 0 counts).')) return;
     try{ await api('/api/stats/reset',{method:'POST',body:'{}'}); toast('Totals reset'); setTimeout(()=>location.reload(),600);}
     catch(e){ toast(e.message,true); }
+  }
+  async function loadCounts(){
+    const b=document.getElementById('cntbtn'), msg=document.getElementById('cntmsg'), out=document.getElementById('counts');
+    const old=b.textContent; b.disabled=true; b.textContent='counting…';
+    msg.textContent='reading both sides — this can take a moment…'; out.innerHTML='';
+    const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    const cell=d=> d.count!=null ? esc(d.account)+': <b>'+d.count+'</b>'
+                                 : esc(d.account)+': <span class="err">'+esc(d.error||'?')+'</span>';
+    try{
+      const r=await api('/api/counts',{method:'POST',body:'{}'});
+      if(r.error){ msg.textContent=r.error; return; }
+      let h='<table class="tbl"><thead><tr><th>Type</th><th>Pair</th><th>Calendar / Address book</th>'
+          + '<th>Side A</th><th>Side B</th><th>Status</th></tr></thead><tbody>';
+      for(const x of (r.rows||[])){
+        const st = x.match===true ? '<span class="pill success">in sync</span>'
+                 : x.match===false ? '<span class="pill failed">Δ '+(x.diff>0?'+':'')+x.diff+'</span>'
+                 : '<span class="pill running">unknown</span>';
+        h+='<tr><td data-label="Type">'+esc(x.service)+'</td>'
+         + '<td data-label="Pair">'+esc(x.pair)+'</td>'
+         + '<td data-label="Calendar / Address book">'+esc(x.label)+'</td>'
+         + '<td data-label="Side A">'+cell(x.a)+'</td>'
+         + '<td data-label="Side B">'+cell(x.b)+'</td>'
+         + '<td data-label="Status">'+st+'</td></tr>';
+      }
+      if(!(r.rows||[]).length) h+='<tr><td colspan="6" class="muted">No mappings yet.</td></tr>';
+      h+='</tbody></table>';
+      if((r.totals||[]).length){
+        h+='<div class="row gap wrap" style="margin-top:8px">';
+        for(const t of r.totals)
+          h+='<span class="pill running">'+esc(t.account)+' · '+esc(t.service)+': <b>'+t.count+'</b></span>';
+        h+='</div>';
+      }
+      out.innerHTML=h;
+      msg.textContent='checked '+new Date().toLocaleTimeString()+' — also written to the run log';
+    }catch(e){ msg.textContent='Error: '+e.message; }
+    finally{ b.disabled=false; b.textContent=old; }
   }
   async function refreshToggle(){ const s=await api('/api/status'); const b=document.getElementById('toggleBtn');
     b.textContent = s.sync_enabled ? 'Pause' : 'Resume'; b.dataset.on=s.sync_enabled?'1':'0'; }

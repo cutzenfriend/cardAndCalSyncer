@@ -612,6 +612,21 @@ async def api_discover(request: Request, _: str = Depends(require_api)):
     return await runner.discover(pair, list_all=True)
 
 
+@app.post("/api/counts")
+async def api_counts(request: Request, _: str = Depends(require_api)):
+    """Read-only inventory: how many items each side of every mapping holds."""
+    body = {}
+    try:
+        body = await request.json()
+    except Exception:
+        pass
+    pair = body.get("pair") or None
+    if pair and pair not in store.get()["pairs"]:
+        raise HTTPException(400, "Unknown pair")
+    _require_idle()
+    return await runner.count_items(pair)
+
+
 @app.post("/api/diagnose")
 async def api_diagnose(request: Request, _: str = Depends(require_api)):
     body = await request.json()
