@@ -2,11 +2,18 @@
 {% block title %}{{ app_name }} · Logs{% endblock %}
 {% block nav_logs %}active{% endblock %}
 {% block content %}
-<div class="row gap between">
+<div class="pagehead">
   <h1>Logs</h1>
-  <label class="row gap"><input type="checkbox" id="auto" checked> Auto-refresh (4s)</label>
+  <p class="lede">The tail of <code>vdirsyncer.log</code> — the sync engine's own output.</p>
 </div>
-<pre class="logbox" id="log">loading…</pre>
+<section class="group flush">
+  <div class="gr narrowkeep">
+    <div class="gl"><div class="gt">Auto-refresh</div>
+      <div class="gs">Reloads the last 600 lines every four seconds.</div></div>
+    <div class="gc"><input type="checkbox" class="switch" id="auto" checked aria-label="Auto-refresh"></div>
+  </div>
+</section>
+<pre class="logbox" id="log">Loading…</pre>
 {% endblock %}
 {% block scripts %}
 <script>

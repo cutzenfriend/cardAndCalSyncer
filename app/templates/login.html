@@ -1,18 +1,21 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="auto">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ app_name }} · Login</title>
+  <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
+  <title>{{ app_name }} · Sign in</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('cacs-theme')||'auto';}catch(e){}</script>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body class="authpage">
   <div class="authcard">
     <div class="brand big">Ca<span>Cs</span></div>
-    <p class="sub">cardAndCalSyncer</p>
+    <p class="sub">Calendar and contact sync</p>
     <form id="f" onsubmit="return submitForm(event)">
-      <label>Username<input id="u" autocomplete="username" required></label>
+      <label>Username<input id="u" autocomplete="username" required autofocus></label>
       <label>Password<input id="p" type="password" autocomplete="current-password" required></label>
-      <label class="chk"><input id="r" type="checkbox"> Stay signed in</label>
+      <label class="chk"><input id="r" type="checkbox" class="switch"> Stay signed in</label>
       <button class="btn primary wide" type="submit">Sign in</button>
       <p id="msg" class="err"></p>
     </form>
@@ -20,10 +23,13 @@
   <script>
   async function submitForm(e){
     e.preventDefault();
+    const btn=document.querySelector('button[type=submit]'); btn.disabled=true;
     const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({username:document.getElementById('u').value,
         password:document.getElementById('p').value, remember:document.getElementById('r').checked})});
-    if(r.ok){ location.href='/'; } else { document.getElementById('msg').textContent=(await r.json()).detail||'Error'; }
+    if(r.ok){ location.href='/'; }
+    else { document.getElementById('msg').textContent=(await r.json()).detail||'That did not work. Check the username and password.';
+           btn.disabled=false; }
     return false;
   }
   </script>

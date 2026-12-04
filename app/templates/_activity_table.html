@@ -1,25 +1,26 @@
 <table class="tbl">
-  <thead><tr><th>Time</th><th>Action</th><th>Pair</th><th>Calendar</th><th>Direction</th><th>Item</th></tr></thead>
+  <thead><tr><th>When</th><th>Action</th><th>Pair</th><th>Calendar</th><th>From → to</th><th>Item</th></tr></thead>
   <tbody>
   {% for a in activities %}
     <tr>
-      <td class="nowrap" data-label="Time">
-        <div>{{ (a.ts or '')[:10] }}</div>
-        <div class="muted">{{ (a.ts or '')[11:19] }}</div>
+      <td class="tight" data-label="When">
+        <div>{{ (a.ts or '')[11:19] }}</div>
+        <div class="gs">{{ (a.ts or '')[:10] }}</div>
       </td>
-      <td class="nowrap" data-label="Action"><span class="act act-{{ a.action }}">{% if a.action=='create' %}created{% elif a.action=='update' %}updated{% elif a.action=='skip' %}skipped{% else %}deleted{% endif %}</span></td>
+      <td class="tight" data-label="Action"><span class="act act-{{ a.action }}">{% if a.action=='create' %}created{% elif a.action=='update' %}updated{% elif a.action=='skip' %}skipped{% else %}deleted{% endif %}</span></td>
       <td data-label="Pair">{{ a.pair or '–' }}</td>
       <td data-label="Calendar">{{ a.collection_label or a.collection or '–' }}</td>
-      <td class="nowrap" data-label="Direction">
-        {% if a.src_name %}<span class="side {{ a.src_kind }}">{{ a.src_name }}</span> →{% endif %}
+      <td class="tight" data-label="From → to">
+        {% if a.src_name %}<span class="side {{ a.src_kind }}">{{ a.src_name }}</span>
+        <span class="muted">→</span>{% endif %}
         <span class="side {{ a.dst_kind }}">{{ a.dst_name or '?' }}</span>
       </td>
       <td data-label="Item">
         {% if a.title %}<div>{{ a.title }}</div>
-        {% else %}<span class="uid" title="item UID — title not resolved">{{ a.ident }}</span>{% endif %}
-        {% if a.subtitle %}<div class="muted">{{ a.subtitle }}</div>{% endif %}
+        {% else %}<span class="uid" title="Item UID — no title resolved">{{ a.ident }}</span>{% endif %}
+        {% if a.subtitle %}<div class="gs">{{ a.subtitle }}</div>{% endif %}
       </td>
     </tr>
-  {% else %}<tr><td colspan="6" class="muted">No activity.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="6" class="muted">Nothing yet.</td></tr>{% endfor %}
   </tbody>
 </table>

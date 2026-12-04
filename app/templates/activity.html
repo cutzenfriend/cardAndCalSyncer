@@ -2,55 +2,75 @@
 {% block title %}{{ app_name }} · Activity{% endblock %}
 {% block nav_act %}active{% endblock %}
 {% block content %}
-<h1>Activity</h1>
-<div class="row gap between wrap">
-  <form class="row gap wrap" method="get" action="/activity">
-    <select name="action">
-      <option value="">all actions</option>
-      <option value="create" {{ 'selected' if f_action=='create' }}>created</option>
-      <option value="update" {{ 'selected' if f_action=='update' }}>updated</option>
-      <option value="delete" {{ 'selected' if f_action=='delete' }}>deleted</option>
-      <option value="skip" {{ 'selected' if f_action=='skip' }}>skipped</option>
-    </select>
-    <select name="pair">
-      <option value="">all pairs</option>
-      {% for p in pairs %}<option value="{{ p }}" {{ 'selected' if f_pair==p }}>{{ p }}</option>{% endfor %}
-    </select>
-    <select name="days">
-      <option value="0" {{ 'selected' if f_days==0 }}>any time</option>
-      <option value="1" {{ 'selected' if f_days==1 }}>last 24 h</option>
-      <option value="7" {{ 'selected' if f_days==7 }}>last 7 days</option>
-      <option value="30" {{ 'selected' if f_days==30 }}>last 30 days</option>
-      <option value="90" {{ 'selected' if f_days==90 }}>last 90 days</option>
-    </select>
-    <button class="btn" type="submit">Filter</button>
-  </form>
-  <div class="row gap">
-    <button class="btn small" onclick="resolveNames()">Resolve names</button>
-    <input id="clrdays" type="number" min="0" placeholder="0" title="older than N days (0 = all)" style="width:5em">
-    <button class="btn small danger" onclick="clearLog()">Clear log</button>
-  </div>
+<div class="pagehead">
+  <h1>Activity</h1>
+  <p class="lede">Every item CaCs created, updated, deleted or skipped, and where it went.</p>
 </div>
-{% include "_activity_table.html" %}
+
+<section class="group flush">
+  <div class="gr wrapfoot">
+    <form class="row gap wrap" method="get" action="/activity">
+      <select name="action" aria-label="Action">
+        <option value="">All actions</option>
+        <option value="create" {{ 'selected' if f_action=='create' }}>Created</option>
+        <option value="update" {{ 'selected' if f_action=='update' }}>Updated</option>
+        <option value="delete" {{ 'selected' if f_action=='delete' }}>Deleted</option>
+        <option value="skip" {{ 'selected' if f_action=='skip' }}>Skipped</option>
+      </select>
+      <select name="pair" aria-label="Pair">
+        <option value="">All pairs</option>
+        {% for p in pairs %}<option value="{{ p }}" {{ 'selected' if f_pair==p }}>{{ p }}</option>{% endfor %}
+      </select>
+      <select name="days" aria-label="Time window">
+        <option value="0" {{ 'selected' if f_days==0 }}>Any time</option>
+        <option value="1" {{ 'selected' if f_days==1 }}>Last 24 hours</option>
+        <option value="7" {{ 'selected' if f_days==7 }}>Last 7 days</option>
+        <option value="30" {{ 'selected' if f_days==30 }}>Last 30 days</option>
+        <option value="90" {{ 'selected' if f_days==90 }}>Last 90 days</option>
+      </select>
+      <button class="btn" type="submit">Apply filter</button>
+    </form>
+    <div class="row gap wrap spread">
+      <button class="btn small" onclick="resolveNames()"
+        title="Fetch titles for entries that only show a UID">Resolve names</button>
+      <details class="tools" style="border:0">
+        <summary>Clear log</summary>
+        <div class="toolbody" style="padding:8px 0 2px">
+          <div class="row gap wrap">
+            <label class="inline">Older than
+              <input id="clrdays" type="number" min="0" placeholder="0" aria-label="Older than N days"> days</label>
+            <button class="btn small danger" onclick="clearLog()">Delete entries</button>
+          </div>
+          <p class="hint" style="margin-bottom:0">0 deletes the whole activity log. Sync history
+            under Runs is kept.</p>
+        </div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section class="group">
+  {% include "_activity_table.html" %}
+</section>
 {% endblock %}
 {% block scripts %}
 <script>
   async function resolveNames(){
     const btn=event.target; const old=btn.textContent;
-    btn.disabled=true; btn.textContent='resolving… (reads calendar items)';
+    btn.disabled=true; btn.textContent='Resolving…';
     try{ const r=await api('/api/resolve',{method:'POST',body:'{}'});
-         alert('Resolved '+r.resolved+' name(s).'+((r.errors&&r.errors.length)?'\nIssues: '+r.errors.slice(0,3).join('; '):''));
-         location.reload(); }
-    catch(e){ alert(e.message); btn.disabled=false; btn.textContent=old; }
+         toast('Resolved '+r.resolved+' name'+(r.resolved===1?'':'s'));
+         setTimeout(()=>location.reload(),700); }
+    catch(e){ toast(e.message,true); btn.disabled=false; btn.textContent=old; }
   }
   async function clearLog(){
     const d=parseInt(document.getElementById('clrdays').value)||0;
-    const msg=d>0 ? 'Delete activity log entries older than '+d+' days?'
-                  : 'Delete ALL activity log entries? (sync history under Runs is kept)';
+    const msg=d>0 ? 'Delete activity entries older than '+d+' days?'
+                  : 'Delete the entire activity log? Sync history under Runs is kept.';
     if(!confirm(msg)) return;
-    try{ const r=await api('/api/activity/clear',{method:'POST',body:JSON.stringify({older_than_days:d})});
+    try{ await api('/api/activity/clear',{method:'POST',body:JSON.stringify({older_than_days:d})});
          location.href='/activity'; }
-    catch(e){ alert(e.message); }
+    catch(e){ toast(e.message,true); }
   }
 </script>
 {% endblock %}

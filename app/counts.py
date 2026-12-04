@@ -77,6 +77,9 @@ async def count_pairs(store, pair_id: str | None = None) -> dict[str, Any]:
                 row: dict[str, Any] = {
                     "pair": p.get("name") or pid, "pair_id": pid, "service": svc,
                     "mapping": short, "label": labels.get(short) or short,
+                    # per-mapping direction, so the UI can show which way items flow
+                    "direction": (mapping[3] if len(mapping) > 3 else None)
+                                 or p.get("direction") or "both",
                 }
                 for side in ("a", "b"):
                     acc_id = p.get(side)

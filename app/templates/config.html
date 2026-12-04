@@ -1,56 +1,118 @@
 {% extends "base.html" %}
 {% block title %}{{ app_name }} · Configuration{% endblock %}
 {% block nav_cfg %}active{% endblock %}
+{% block container_class %} narrow{% endblock %}
 {% block content %}
-<h1>Configuration</h1>
 
-<section class="panel">
-  <h2>General</h2>
-  <div class="grid2">
-    <label>Sync interval (seconds)<input type="number" id="interval" min="30" step="10"></label>
-    <label class="chk"><input type="checkbox" id="enabled"> Scheduled sync enabled</label>
+<div class="pagehead">
+  <h1>Configuration</h1>
+  <p class="lede">Accounts, what they sync with each other, and how you hear about it.</p>
+</div>
+
+<div class="sectionhead"><h2>Sync</h2></div>
+<section class="group">
+  <div class="gr narrowkeep">
+    <div class="gl">
+      <div class="gt">Interval</div>
+      <div class="gs">How often a scheduled sync starts. 30 seconds is the floor.</div>
+    </div>
+    <div class="gc"><input type="number" id="interval" min="30" step="10" aria-label="Sync interval in seconds">
+      <span class="muted">seconds</span></div>
   </div>
-  <label style="margin-top:10px">Public base URL (optional, for Google "Connect")
-    <input type="text" id="baseurl" placeholder="https://cacs.example.com"></label>
-  <p class="hint">Only needed behind a reverse proxy. Leave empty to use the address you're
-  browsing. Google requires <code>https://…</code> or <code>http://localhost</code> redirect URIs.</p>
-  <h3>Notifications (Apprise)</h3>
-  <p class="hint">One URL per line (<code>mailto://…</code>, <code>tgram://…</code>, <code>ntfy://…</code>)</p>
-  <textarea id="apprise" rows="2"></textarea>
-  <div class="row gap wrap">
-    <label class="chk"><input type="checkbox" id="al_fail"> on failure</label>
-    <label class="chk"><input type="checkbox" id="al_rec"> on recovery</label>
-    <label class="chk" title="Notify when the two sides of a mapping hold a different number of items (and once more when that is fixed)"><input type="checkbox" id="al_drift"> on item-count drift</label>
+  <div class="gr narrowkeep">
+    <div class="gl">
+      <div class="gt">Scheduled sync</div>
+      <div class="gs">Turn this off to pause syncing without losing the schedule.</div>
+    </div>
+    <div class="gc"><input type="checkbox" class="switch" id="enabled" aria-label="Scheduled sync"></div>
   </div>
-  <div class="row gap wrap">
-    <label class="chk" title="Count the items on both sides once a day and write the result to the log"><input type="checkbox" id="cnt_daily"> daily item-count check at</label>
-    <label>&nbsp;<input type="number" id="cnt_hour" min="0" max="23" step="1" style="width:5em"> h (server time)</label>
-  </div>
-  <div class="row gap">
-    <button class="btn" id="save-general" onclick="saveGeneral()">Save general</button>
-    <button class="btn small" onclick="testAlert()" title="Send a test notification to the Apprise URLs above">Send test</button>
-    <span id="genmsg" class="muted"></span>
+  <div class="gr col">
+    <div class="gl">
+      <div class="gt">Public base URL</div>
+      <div class="gs">Only needed behind a reverse proxy, and for connecting Google. Leave it
+        empty to use the address you are browsing. Google accepts
+        <code>https://…</code> or <code>http://localhost</code> redirects, never a LAN IP.</div>
+    </div>
+    <div class="gc"><input type="text" id="baseurl" placeholder="https://cacs.example.com" style="width:100%"></div>
   </div>
 </section>
 
-<section class="panel">
-  <div class="row between"><h2>Accounts</h2></div>
-  <div id="accounts"></div>
-  <div class="row gap wrap" style="margin-top:10px">
-    <span class="muted">New account:</span>
-    <button class="btn" onclick="addAccount('icloud')">+ iCloud</button>
-    <button class="btn" onclick="addAccount('google')">+ Google</button>
-    <button class="btn" onclick="addAccount('microsoft')">+ Microsoft/Outlook</button>
-    <button class="btn" onclick="addAccount('nextcloud')">+ Nextcloud</button>
-    <button class="btn" onclick="addAccount('fastmail')">+ Fastmail</button>
-    <button class="btn" onclick="addAccount('caldav')">+ CalDAV/CardDAV</button>
+<div class="sectionhead">
+  <h2>Notifications</h2>
+  <button class="btn small quiet" onclick="testAlert()">Send test</button>
+</div>
+<section class="group">
+  <div class="gr col">
+    <div class="gl">
+      <div class="gt">Apprise targets</div>
+      <div class="gs">One URL per line — <code>mailto://…</code>, <code>tgram://…</code>,
+        <code>ntfy://…</code>, <code>discord://…</code></div>
+    </div>
+    <div class="gc"><textarea id="apprise" rows="2" placeholder="ntfy://ntfy.sh/my-topic"></textarea></div>
+  </div>
+  <div class="gr narrowkeep">
+    <div class="gl"><div class="gt">A sync fails</div></div>
+    <div class="gc"><input type="checkbox" class="switch" id="al_fail" aria-label="Notify when a sync fails"></div>
+  </div>
+  <div class="gr narrowkeep">
+    <div class="gl"><div class="gt">Syncing recovers</div>
+      <div class="gs">Sent once after a failure is over.</div></div>
+    <div class="gc"><input type="checkbox" class="switch" id="al_rec" aria-label="Notify when syncing recovers"></div>
+  </div>
+  <div class="gr narrowkeep">
+    <div class="gl"><div class="gt">Item counts drift apart</div>
+      <div class="gs">Sent when the two sides of a mapping hold a different number of items,
+        and once more when they match again. The same difference is not reported twice.</div></div>
+    <div class="gc"><input type="checkbox" class="switch" id="al_drift" aria-label="Notify on item-count drift"></div>
   </div>
 </section>
 
-<section class="panel">
-  <div class="row between"><h2>Sync pairs</h2><button class="btn" onclick="addPair()">+ Pair</button></div>
-  <div id="pairs"></div>
+<div class="sectionhead"><h2>Daily check</h2></div>
+<section class="group">
+  <div class="gr narrowkeep">
+    <div class="gl"><div class="gt">Count both sides once a day</div>
+      <div class="gs">Writes the stock of every mapping to the run log. You can also count
+        any time from the dashboard.</div></div>
+    <div class="gc"><input type="checkbox" class="switch" id="cnt_daily" aria-label="Daily item-count check"></div>
+  </div>
+  <div class="gr narrowkeep">
+    <div class="gl"><div class="gt">At</div>
+      <div class="gs">Hour of the day in the container's timezone — set <code>TZ</code> if that
+        is not yours.</div></div>
+    <div class="gc"><input type="number" id="cnt_hour" min="0" max="23" step="1" aria-label="Hour of the daily check">
+      <span class="muted">o'clock</span></div>
+  </div>
+  <div class="gr wrapfoot">
+    <div class="gl"><div class="gs" id="genmsg">&nbsp;</div></div>
+    <div class="gc"><button class="btn primary" id="save-general" onclick="saveGeneral()">Save changes</button></div>
+  </div>
 </section>
+
+<div class="sectionhead">
+  <h2>Accounts</h2>
+  <span class="note-inline">The servers CaCs signs in to.</span>
+</div>
+<section class="group" id="accounts"></section>
+<section class="group flush">
+  <div class="gr wrapfoot">
+    <div class="gl"><div class="gs">Add an account</div>
+      <div class="row gap wrap" style="margin-top:7px">
+        <button class="btn small" onclick="addAccount('icloud')">iCloud</button>
+        <button class="btn small" onclick="addAccount('google')">Google</button>
+        <button class="btn small" onclick="addAccount('microsoft')">Microsoft</button>
+        <button class="btn small" onclick="addAccount('nextcloud')">Nextcloud</button>
+        <button class="btn small" onclick="addAccount('fastmail')">Fastmail</button>
+        <button class="btn small" onclick="addAccount('caldav')">Other CalDAV</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="sectionhead">
+  <h2>Sync pairs</h2>
+  <button class="btn small" onclick="addPair()">Add pair</button>
+</div>
+<div id="pairs"></div>
 {% endblock %}
 
 {% block scripts %}
@@ -60,33 +122,39 @@ const discovered = {};
 
 const PRESETS = {
   icloud:    {kind:'icloud', label:'iCloud', fields:['username','password'],
-              help:'App-specific password from appleid.apple.com (not your normal password).'},
+              help:'Use an app-specific password from appleid.apple.com, not your Apple Account password.'},
   google:    {kind:'google', label:'Google', fields:['client_id','client_secret'],
-              help:'Enable the CalDAV API (and CardDAV API for contacts) in your Google Cloud project, create an OAuth client of type "Web application", then Save and click "Connect Google" below.'},
-  microsoft: {kind:'caldav', label:'Microsoft/Outlook', fields:['username','password','cal_url','card_url'],
+              help:'Enable the CalDAV API (and the CardDAV API for contacts) in your Google Cloud project, create an OAuth client of type "Web application", then save and click Connect Google below.'},
+  microsoft: {kind:'caldav', label:'Microsoft or Outlook', fields:['username','password','cal_url','card_url'],
               cal_url:'https://outlook.office365.com/', card_url:'',
-              help:'⚠️ Works only if the account allows CalDAV/CardDAV. Microsoft 365/Graph is NOT supported by vdirsyncer.'},
+              help:'Works only if the account still allows CalDAV and CardDAV. Microsoft 365 via Graph is not supported.'},
   nextcloud: {kind:'caldav', label:'Nextcloud', fields:['username','password','cal_url','card_url'],
               cal_url:'https://cloud.example.com/remote.php/dav/', card_url:'https://cloud.example.com/remote.php/dav/',
-              help:'URL of your Nextcloud DAV endpoints.'},
+              help:'The DAV endpoints of your Nextcloud.'},
   fastmail:  {kind:'caldav', label:'Fastmail', fields:['username','password','cal_url','card_url'],
               cal_url:'https://caldav.fastmail.com/', card_url:'https://carddav.fastmail.com/',
               help:'Use a Fastmail app password.'},
-  caldav:    {kind:'caldav', label:'CalDAV/CardDAV (generic)', fields:['username','password','cal_url','card_url'],
-              help:'Any server. Enter the calendar URL and/or the contacts URL.'},
+  caldav:    {kind:'caldav', label:'CalDAV or CardDAV server', fields:['username','password','cal_url','card_url'],
+              help:'Any server. Enter the calendar URL, the contacts URL, or both.'},
 };
-const FIELD_LABEL = {username:'Username / email', password:'Password', cal_url:'Calendar URL (CalDAV)',
+const FIELD_LABEL = {username:'Username or email', password:'Password', cal_url:'Calendar URL (CalDAV)',
   card_url:'Contacts URL (CardDAV)', client_id:'Client ID', client_secret:'Client secret'};
+const KIND_LABEL = {icloud:'iCloud', google:'Google', caldav:'CalDAV'};
+const SERVICE_LABEL = {calendar:'Calendars', contacts:'Contacts'};
 
 function $(id){return document.getElementById(id);}
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
-function toast(m,bad){const t=document.createElement('div');t.className='toast'+(bad?' bad':'');t.textContent=m;
-  document.body.appendChild(t);setTimeout(()=>t.remove(),3500);}
-async function api(p,o){const r=await fetch(p,Object.assign({headers:{'Content-Type':'application/json'}},o||{}));
-  if(!r.ok)throw new Error((await r.json().catch(()=>({}))).detail||r.status); return r.json();}
 
-function generalDirty(){ const b=$('save-general'); if(b){ b.classList.add('attention'); b.textContent='Save general •'; } $('genmsg').textContent=''; }
-function generalClean(){ const b=$('save-general'); if(b){ b.classList.remove('attention'); b.textContent='Save general'; } }
+// --- GENERAL -------------------------------------------------------------
+function generalDirty(){
+  const b=$('save-general');
+  if(b) b.classList.add('attention');
+  $('genmsg').textContent='Unsaved changes';
+}
+function generalClean(){
+  const b=$('save-general');
+  if(b) b.classList.remove('attention');
+}
 function fillGeneral(){
   $('interval').value=CFG.interval_seconds; $('enabled').checked=CFG.sync_enabled;
   $('baseurl').value=CFG.base_url||'';
@@ -95,10 +163,10 @@ function fillGeneral(){
   $('al_drift').checked=CFG.alerts.on_drift!==false;
   const C=CFG.counts||{}; $('cnt_daily').checked=C.daily!==false;
   $('cnt_hour').value=(C.hour==null?3:C.hour);
-  ['interval','enabled','baseurl','apprise','al_fail','al_rec','al_drift','cnt_daily','cnt_hour'].forEach(id=>{
-    const el=$(id); const ev=(el.type==='checkbox'||el.tagName==='SELECT')?'change':'input';
-    el.addEventListener(ev, generalDirty);
-  });
+  ['interval','enabled','baseurl','apprise','al_fail','al_rec','al_drift','cnt_daily','cnt_hour']
+    .forEach(id=>{ const el=$(id);
+      const ev=(el.type==='checkbox'||el.tagName==='SELECT')?'change':'input';
+      el.addEventListener(ev, generalDirty); });
 }
 async function saveGeneral(){
   CFG.interval_seconds=parseInt($('interval').value)||300; CFG.sync_enabled=$('enabled').checked;
@@ -111,35 +179,47 @@ async function saveGeneral(){
   try{ await api('/api/config',{method:'POST',body:JSON.stringify(
         {interval_seconds:CFG.interval_seconds,sync_enabled:CFG.sync_enabled,
          base_url:CFG.base_url,alerts:CFG.alerts,counts:CFG.counts})});
-       $('genmsg').textContent='saved ✓'; generalClean(); }catch(e){ $('genmsg').textContent=e.message; }
+       $('genmsg').textContent='Saved'; generalClean(); }
+  catch(e){ $('genmsg').textContent=e.message; }
 }
 async function testAlert(){
   const urls=$('apprise').value.split('\n').map(s=>s.trim()).filter(Boolean);
   const msg=$('genmsg');
-  if(!urls.length){ msg.textContent='Add at least one Apprise URL first'; return; }
-  const b=event.target, old=b.textContent; b.disabled=true; b.textContent='sending…'; msg.textContent='';
+  if(!urls.length){ msg.textContent='Add at least one Apprise URL first.'; return; }
+  const b=event.target, old=b.textContent; b.disabled=true; b.textContent='Sending…'; msg.textContent='';
   try{
     const r=await api('/api/alerts/test',{method:'POST',body:JSON.stringify({apprise_urls:urls})});
-    msg.textContent = r.ok ? ('test sent to '+r.count+' target(s) ✓ — check your device')
-                           : 'send failed — check the URL(s) and Logs';
-  }catch(e){ msg.textContent='Error: '+e.message; }
+    msg.textContent = r.ok ? ('Test sent to '+r.count+' target'+(r.count===1?'':'s')+' — check your device.')
+                           : 'Nothing went out. Check the URLs, then the Logs page.';
+  }catch(e){ msg.textContent=e.message; }
   finally{ b.disabled=false; b.textContent=old; }
 }
 
-// --- ACCOUNTS ---
+// --- ACCOUNTS ------------------------------------------------------------
 function presetForKind(kind){ return kind==='icloud'?PRESETS.icloud : kind==='google'?PRESETS.google : PRESETS.caldav; }
+
+function accountSub(a){
+  const bits=[KIND_LABEL[a.kind]||a.kind];
+  if(a.kind==='google') bits.push(a.google_connected?'connected':'not connected yet');
+  else if(a.username) bits.push(a.username);
+  return bits.join(' · ');
+}
 
 function renderAccounts(){
   const root=$('accounts'); root.innerHTML='';
   const ids=Object.keys(CFG.accounts);
-  if(!ids.length){ root.innerHTML='<p class="muted">No accounts yet.</p>'; return; }
+  if(!ids.length){
+    root.innerHTML='<p class="empty">No accounts yet. Add the two sides you want to keep in step.</p>';
+    return;
+  }
   for(const id of ids){
     const a=CFG.accounts[id];
-    const div=document.createElement('div'); div.className='item';
-    div.innerHTML=`<div class="row between"><div><b>${esc(a.name||id)}</b>
-      <span class="side ${a.kind}">${a.kind}</span></div>
-      <div class="row gap"><button class="btn small" onclick="editAccount('${id}')">Edit</button>
-      <button class="btn small danger" onclick="delAccount('${id}')">Delete</button></div></div>`;
+    const div=document.createElement('div'); div.className='gr';
+    div.innerHTML=`<div class="gl"><div class="gt">${esc(a.name||id)}</div>
+        <div class="gs">${esc(accountSub(a))}</div></div>
+      <div class="gc">
+        <button class="btn small" onclick="editAccount('${id}')">Edit</button>
+        <button class="btn small danger" onclick="delAccount('${id}')">Delete</button></div>`;
     root.appendChild(div);
   }
 }
@@ -154,49 +234,50 @@ function accountForm(id, presetKey){
   const fields = preset.fields.map(f=>{
     const isSec = ['password','client_secret','client_id'].includes(f);
     const cur = a[f]||'';
-    const ph = (cur==='__SET__') ? '•••••• (set)' : (preset[f]||'');
+    const ph = (cur==='__SET__') ? '•••••• (saved)' : (preset[f]||'');
     const val = (cur==='__SET__') ? '' : esc(cur);
     return `<label>${FIELD_LABEL[f]||f}
       <input data-f="${f}" type="${isSec?'password':'text'}" value="${val}" placeholder="${esc(ph)}"></label>`;
   }).join('');
-  // Google-specific connect block
   let gblock = '';
   if(kind==='google'){
     const redir = ((CFG.base_url||location.origin).replace(/\/+$/,'')) + '/oauth/google/callback';
     if(id){
       gblock = `<div class="connect">
         <p class="hint">In your Google Cloud OAuth client (type <b>Web application</b>), add this
-        <b>Authorized redirect URI</b>:<br><code>${esc(redir)}</code></p>
-        <div class="row gap">
+        authorized redirect URI:<br><code>${esc(redir)}</code></p>
+        <div class="row gap wrap">
           <button class="btn primary" id="acc-connect">Connect Google</button>
-          <span class="${a.google_connected?'side google':'muted'}">${a.google_connected?'✓ connected':'not connected'}</span>
+          <span class="${a.google_connected?'pill success':'muted'}">${a.google_connected?'connected':'not connected yet'}</span>
         </div>
-        <div id="paste-wrap" class="hidden" style="margin-top:10px">
-          <p class="hint">A new tab opened Google's consent screen. After approving, your browser
-          lands on the redirect URI — if it shows a "can't connect" page (normal on a LAN/headless
-          host), copy the full address from the address bar and paste it here:</p>
-          <textarea id="paste" rows="2" placeholder="http://localhost:9119/oauth/google/callback?code=..."></textarea>
-          <button class="btn" id="acc-finish">Finish connection</button>
+        <div id="paste-wrap" class="hidden" style="margin-top:12px">
+          <p class="hint">Google's consent screen opened in a new tab. After you approve it, your
+          browser lands on the redirect URI. If that shows a "can't connect" page — normal on a LAN
+          or headless host — copy the full address from the address bar and paste it here:</p>
+          <textarea id="paste" rows="2" placeholder="http://localhost:9119/oauth/google/callback?code=…"></textarea>
+          <button class="btn" id="acc-finish" style="margin-top:8px">Finish connecting</button>
         </div>
-        <p class="hint">Local/LAN tip: set <b>Public base URL</b> (General) to
-        <code>http://localhost:&lt;published port&gt;</code> and register that localhost redirect —
-        Google rejects LAN IPs.</p></div>`;
+        <p class="hint">On a LAN without HTTPS: set <b>Public base URL</b> to
+        <code>http://localhost:&lt;published port&gt;</code> and register that redirect.</p></div>`;
     } else {
-      gblock = `<p class="hint">Save this account first, then reopen it to connect Google.</p>`;
+      gblock = `<p class="hint">Save the account first, then reopen it to connect Google.</p>`;
     }
   }
 
   const dlg=document.createElement('div'); dlg.className='overlay';
-  dlg.innerHTML=`<div class="dialog"><h2>${id?'Edit account':'Add '+preset.label}</h2>
+  dlg.innerHTML=`<div class="dialog" role="dialog" aria-modal="true">
+    <h2>${id?esc(a.name||'Account'):'Add '+esc(preset.label)}</h2>
     <p class="hint">${esc(preset.help||'')}</p>
     <label>Display name<input id="acc-name" value="${esc(a.name||preset.label)}"></label>
-    <div class="grid2">${fields}</div>
+    <div class="grid2" style="margin-top:12px">${fields}</div>
     ${gblock}
-    <div class="row gap" style="margin-top:12px">
-      <button class="btn primary" id="acc-save">Save</button>
+    <div class="row gap wrap" style="margin-top:16px">
+      <button class="btn primary" id="acc-save">Save account</button>
       <button class="btn" id="acc-cancel">Cancel</button>
       <span class="err" id="acc-msg"></span></div></div>`;
   document.body.appendChild(dlg);
+  dlg.querySelector('#acc-name').focus();
+  dlg.addEventListener('keydown', e=>{ if(e.key==='Escape') dlg.remove(); });
 
   function buildPayload(){
     const payload={kind, name:dlg.querySelector('#acc-name').value};
@@ -221,7 +302,7 @@ function accountForm(id, presetKey){
   };
   const connectBtn=dlg.querySelector('#acc-connect');
   if(connectBtn) connectBtn.onclick=async()=>{
-    const w=window.open('about:blank','_blank');   // open synchronously (popup-blocker safe)
+    const w=window.open('about:blank','_blank');   // opened synchronously: popup-blocker safe
     try{
       const savedId=await save();
       const url='/oauth/google/start?account='+encodeURIComponent(savedId);
@@ -235,63 +316,102 @@ function accountForm(id, presetKey){
       await api('/api/google/finish',{method:'POST',
         body:JSON.stringify({account:id, response:dlg.querySelector('#paste').value})});
       CFG=await api('/api/config'); dlg.remove(); renderAccounts(); renderPairs();
-      toast('Google connected ✓');
+      toast('Google connected');
     }catch(e){ dlg.querySelector('#acc-msg').textContent=e.message; }
   };
 }
 
 async function delAccount(id){
-  if(!confirm('Really delete this account?'))return;
+  const a=CFG.accounts[id]||{};
+  if(!confirm('Delete the account "'+(a.name||id)+'"? Pairs that use it stop working.'))return;
   try{ const r=await api('/api/accounts/'+id,{method:'DELETE'}); CFG=r.config; renderAccounts(); renderPairs(); }
   catch(e){ toast(e.message,true); }
 }
 
-// --- PAIRS ---
+// --- PAIRS ---------------------------------------------------------------
 function accountOptions(sel){ return Object.entries(CFG.accounts)
-  .map(([id,a])=>`<option value="${id}" ${id===sel?'selected':''}>${esc(a.name||id)} (${a.kind})</option>`).join(''); }
+  .map(([id,a])=>`<option value="${id}" ${id===sel?'selected':''}>${esc(a.name||id)}</option>`).join(''); }
+function accName(id){ return (CFG.accounts[id]||{}).name||id; }
 
 function addPair(){
   const ids=Object.keys(CFG.accounts);
-  if(ids.length<2){ toast('Add at least two accounts first',true); return; }
+  if(ids.length<2){ toast('Add two accounts first',true); return; }
   const pid='new_'+Math.random().toString(36).slice(2,8);
-  CFG.pairs[pid]={name:'New pair',service:'calendar',a:ids[0],b:ids[1],direction:'both',conflict_resolution:'a wins',collections:[],labels:{},_new:true};
+  CFG.pairs[pid]={name:'New pair',service:'calendar',a:ids[0],b:ids[1],direction:'both',
+                  conflict_resolution:'a wins',collections:[],labels:{},_new:true};
   renderPairs();
+  const el=document.getElementById('pair-'+pid); if(el) el.scrollIntoView({block:'center'});
 }
 
 function renderPairs(){
   const root=$('pairs'); root.innerHTML='';
   const ids=Object.keys(CFG.pairs);
-  if(!ids.length){ root.innerHTML='<p class="muted">No pairs yet.</p>'; }
+  if(!ids.length){
+    root.innerHTML='<section class="group"><p class="empty">No pairs yet. A pair joins two '
+      +'accounts; inside it you map single calendars or address books.</p></section>';
+    return;
+  }
   for(const pid of ids){
     const p=CFG.pairs[pid];
-    const sec=document.createElement('div'); sec.className='item';
+    const n=(p.collections||[]).length;
+    const sec=document.createElement('section'); sec.className='item'; sec.id='pair-'+pid;
     sec.innerHTML=`
-      <div class="grid2">
-        <label>Name<input data-p="name" value="${esc(p.name||'')}"></label>
-        <label>Type<select data-p="service">
-          <option value="calendar" ${p.service==='calendar'?'selected':''}>Calendar</option>
-          <option value="contacts" ${p.service==='contacts'?'selected':''}>Contacts</option></select></label>
-        <label>Side A<select data-p="a">${accountOptions(p.a)}</select></label>
-        <label>Side B<select data-p="b">${accountOptions(p.b)}</select></label>
+      <div class="row gap between wrap" style="margin-bottom:12px">
+        <div class="gl">
+          <h2>${esc(p.name||'Pair')}</h2>
+          <div class="gs">${esc(SERVICE_LABEL[p.service]||p.service)} ·
+            ${esc(accName(p.a))} ⇄ ${esc(accName(p.b))} ·
+            ${n} mapping${n===1?'':'s'}${p._new?' · not saved yet':''}</div>
+        </div>
+        <div class="row gap wrap">
+          <button class="btn primary" id="save-${pid}" onclick="savePair('${pid}')">Save pair</button>
+          <button class="btn" onclick="syncPair('${pid}')">Sync pair</button>
+        </div>
       </div>
-      <p class="hint">Direction is set <b>per mapping</b> below. One-way means the
-      source side is treated read-only — it's never modified, only the other side
-      is updated to match. Conflict resolution (A/B wins) only applies to
-      bidirectional mappings.</p>
-      <h3>Mappings</h3>
-      <table class="tbl"><thead><tr><th>Short name</th><th>A</th><th>B</th><th>Direction</th><th></th></tr></thead>
-        <tbody id="map-${pid}"></tbody></table>
-      <div class="row gap wrap">
-        <button class="btn" id="save-${pid}" onclick="savePair('${pid}')">Save pair</button>
-        <button class="btn" id="discbtn-${pid}" onclick="doDiscover('${pid}')">Load collections</button>
-        <button class="btn primary" onclick="syncPair('${pid}')">Sync pair</button>
-        <button class="btn small" onclick="clearDialog('${pid}','a')">Clear A…</button>
-        <button class="btn small" onclick="clearDialog('${pid}','b')">Clear B…</button>
-        <button class="btn small" onclick="fixDialog('${pid}')">Fix UIDs…</button>
-        <button class="btn small danger" onclick="delPair('${pid}')">Delete pair</button>
-        <span class="muted" id="disc-${pid}"></span>
+
+      <div class="group flush">
+        <div class="gr narrowkeep"><div class="gl"><div class="gt">Name</div></div>
+          <div class="gc"><input data-p="name" value="${esc(p.name||'')}" aria-label="Pair name"></div></div>
+        <div class="gr narrowkeep"><div class="gl"><div class="gt">Type</div></div>
+          <div class="gc"><select data-p="service" aria-label="Pair type">
+            <option value="calendar" ${p.service==='calendar'?'selected':''}>Calendars</option>
+            <option value="contacts" ${p.service==='contacts'?'selected':''}>Contacts</option>
+          </select></div></div>
+        <div class="gr narrowkeep"><div class="gl"><div class="gt">Side A</div></div>
+          <div class="gc"><select data-p="a" aria-label="Side A">${accountOptions(p.a)}</select></div></div>
+        <div class="gr narrowkeep"><div class="gl"><div class="gt">Side B</div></div>
+          <div class="gc"><select data-p="b" aria-label="Side B">${accountOptions(p.b)}</select></div></div>
       </div>
-      <div id="builder-${pid}" class="builder hidden"></div>`;
+
+      <div class="sectionhead" style="margin:18px 0 6px">
+        <h3>Mappings</h3>
+        <button class="btn small" id="discbtn-${pid}" onclick="doDiscover('${pid}')">Load collections</button>
+      </div>
+      <p class="hint">Each mapping joins one calendar or address book on A with one on B.
+        Direction is per mapping: one-way keeps the source side read-only and only ever
+        changes the other side.</p>
+      <div class="group flush">
+        <table class="tbl">
+          <thead><tr><th>Name</th><th>A</th><th>B</th><th>Direction</th><th></th></tr></thead>
+          <tbody id="map-${pid}"></tbody>
+        </table>
+      </div>
+      <div id="disc-${pid}" class="hint"></div>
+      <div id="builder-${pid}" class="builder hidden"></div>
+
+      <details class="tools">
+        <summary>Repair and delete</summary>
+        <div class="toolbody">
+          <p class="hint">These change or remove data on a server. Preview first — a delete
+            cannot be undone.</p>
+          <div class="row gap wrap">
+            <button class="btn small" onclick="clearDialog('${pid}','a')">Clear side A…</button>
+            <button class="btn small" onclick="clearDialog('${pid}','b')">Clear side B…</button>
+            <button class="btn small" onclick="fixDialog('${pid}')">Fix long UIDs…</button>
+            <button class="btn small danger" onclick="delPair('${pid}')">Delete pair</button>
+          </div>
+        </div>
+      </details>`;
     root.appendChild(sec);
     sec.querySelectorAll('[data-p]').forEach(el=>{
       const ev = el.tagName==='SELECT' ? 'change' : 'input';
@@ -304,33 +424,41 @@ function renderPairs(){
 
 function markDirty(pid){
   const b=document.getElementById('save-'+pid);
-  if(b){ b.classList.add('attention'); if(b.dataset.dirty!=='1'){ b.dataset.dirty='1'; b.textContent='Save pair •'; } }
-  if(b){ const sec=b.closest('.item'); if(sec) sec.classList.add('dirty'); }
+  if(b){ b.classList.add('attention'); b.classList.remove('primary'); b.dataset.dirty='1'; }
+  const sec=document.getElementById('pair-'+pid); if(sec) sec.classList.add('dirty');
 }
 
 function renderMap(pid){
   const p=CFG.pairs[pid];
   const tb=$('map-'+pid); tb.innerHTML=''; const colls=p.collections||[];
   const labels=p.labels||{};
-  colls.forEach((c,i)=>{ const tr=document.createElement('tr');
+  colls.forEach((c,i)=>{
+    const tr=document.createElement('tr');
     const lbl=labels[c[0]];
     const dir=c[3]||p.direction||'both';
     const conf=c[4]||p.conflict_resolution||'a wins';
-    const dirSel=`<select onchange="setMapDir('${pid}',${i},this.value)">`+
-      `<option value="both" ${dir==='both'?'selected':''}>Bidirectional</option>`+
+    const dirSel=`<select onchange="setMapDir('${pid}',${i},this.value)" aria-label="Direction">`+
+      `<option value="both" ${dir==='both'?'selected':''}>A ⇄ B</option>`+
       `<option value="a_to_b" ${dir==='a_to_b'?'selected':''}>A → B</option>`+
       `<option value="b_to_a" ${dir==='b_to_a'?'selected':''}>B → A</option></select>`;
     const confSel=dir==='both'
-      ? `<select onchange="setMapConf('${pid}',${i},this.value)" title="Conflict resolution">`+
+      ? `<select onchange="setMapConf('${pid}',${i},this.value)" aria-label="On conflict">`+
         `<option value="a wins" ${conf==='a wins'?'selected':''}>A wins</option>`+
         `<option value="b wins" ${conf==='b wins'?'selected':''}>B wins</option></select>` : '';
-    tr.innerHTML=`<td data-label="Short name">${esc(c[0])}${lbl?' <span class="muted">('+esc(lbl)+')</span>':''}</td>`+
-      `<td class="uid" data-label="A">${esc(c[1])}</td><td class="uid" data-label="B">${esc(c[2])}</td>`+
+    tr.innerHTML=`<td data-label="Name"><div class="gt">${esc(lbl||c[0])}</div>`+
+      `${lbl?'<div class="gs">'+esc(c[0])+'</div>':''}</td>`+
+      `<td data-label="A"><span class="uid" title="${esc(c[1])}">${esc(c[1])}</span></td>`+
+      `<td data-label="B"><span class="uid" title="${esc(c[2])}">${esc(c[2])}</span></td>`+
       `<td data-label="Direction"><div class="row gap wrap">${dirSel}${confSel}</div></td>`+
-      `<td class="row gap" data-label=""><button class="btn small" onclick="syncMapping('${pid}',${i})">Sync</button>`+
-      `<button class="btn small" onclick="diagnoseMapping('${pid}',${i})" title="Run one DEBUG sync and show why the server rejects an item">Diagnose</button>`+
-      `<button class="btn small danger" onclick="delMap('${pid}',${i})">×</button></td>`; tb.appendChild(tr); });
-  if(!colls.length) tb.innerHTML='<tr><td colspan="5" class="muted">No mappings yet.</td></tr>';
+      `<td data-label=""><div class="row gap wrap">`+
+      `<button class="btn small" onclick="syncMapping('${pid}',${i})">Sync</button>`+
+      `<button class="btn small" onclick="diagnoseMapping('${pid}',${i})" title="Run one verbose sync and show why the server rejects an item">Diagnose</button>`+
+      `<button class="btn small danger" onclick="delMap('${pid}',${i})">Remove</button>`+
+      `</div></td>`;
+    tb.appendChild(tr);
+  });
+  if(!colls.length) tb.innerHTML='<tr><td colspan="5" class="muted">No mappings yet — '
+    +'load the collections, then add one below.</td></tr>';
 }
 function setMapDir(pid,i,v){ const c=CFG.pairs[pid].collections[i];
   while(c.length<5) c.push(c.length===3?'both':'a wins'); c[3]=v; renderMap(pid); markDirty(pid); }
@@ -356,40 +484,42 @@ async function diagnoseMapping(pid, i){
   const c=CFG.pairs[pid].collections[i];
   const name=(CFG.pairs[pid].labels||{})[c[0]]||c[0];
   const dlg=document.createElement('div'); dlg.className='overlay';
-  dlg.innerHTML=`<div class="dialog"><h2>Diagnose upload — ${esc(name)}</h2>
-    <p class="hint">Runs one DEBUG sync of this mapping and shows the first item the
-    target server rejects: the request that was sent and the server's reply body
-    (which a normal run hides). It attempts a create, so it can take ~10–30 s.</p>
-    <p id="dg-msg" class="muted">running…</p>
+  dlg.innerHTML=`<div class="dialog" role="dialog" aria-modal="true"><h2>Diagnose — ${esc(name)}</h2>
+    <p class="hint">Runs one verbose sync of this mapping and shows the first item the target
+    server rejects: what was sent, and what the server replied. It attempts a create, so give it
+    10 to 30 seconds.</p>
+    <p id="dg-msg" class="muted">Running…</p>
     <pre id="dg-out" class="logbox hidden"></pre>
-    <div class="sticky row gap" style="justify-content:flex-end">
+    <div class="row gap" style="margin-top:14px;justify-content:flex-end">
       <button class="btn" id="dg-close">Close</button></div></div>`;
   document.body.appendChild(dlg);
   dlg.querySelector('#dg-close').onclick=()=>dlg.remove();
+  dlg.addEventListener('keydown', e=>{ if(e.key==='Escape') dlg.remove(); });
   try{
     const r=await api('/api/diagnose',{method:'POST',body:JSON.stringify({pair:pid, collection:c[0]})});
     const msg=dlg.querySelector('#dg-msg'), out=dlg.querySelector('#dg-out');
     if(r.error){ msg.textContent=r.error; return; }
     if(r.mode==='probe'){
-      msg.innerHTML = '<b>'+esc(r.explain||'Probe done.')+'</b>';
+      msg.innerHTML = '<b>'+esc(r.explain||'Probe finished.')+'</b>';
       out.classList.remove('hidden');
       out.textContent = (r.results||[]).map(x=>(x.ok?'✓ ':'✗ ')+x.label+'\n    '+x.detail).join('\n\n')
         + (r.sample&&r.sample.uid ? '\n\nsample contact: '+(r.sample.title||'')+'  ['+r.sample.uid+']' : '')
-        + '\n\n(target: '+esc(r.target||'')+')';
+        + '\n\n(target: '+(r.target||'')+')';
     } else {
-      msg.innerHTML = r.reason ? ('Server response: <b>'+esc(r.reason)+'</b>') : 'Done.';
+      msg.innerHTML = r.reason ? ('The server replied: <b>'+esc(r.reason)+'</b>') : 'Nothing was rejected.';
       out.classList.remove('hidden');
-      out.textContent = r.detail || '(no failing upload captured — nothing was rejected)';
+      out.textContent = r.detail || 'No failing upload captured — nothing was rejected.';
     }
-  }catch(e){ dlg.querySelector('#dg-msg').textContent='Error: '+e.message; }
+  }catch(e){ dlg.querySelector('#dg-msg').textContent=e.message; }
 }
 
 async function savePair(pid){
   const p=CFG.pairs[pid];
-  const payload={name:p.name,service:p.service,a:p.a,b:p.b,direction:p.direction||'both',conflict_resolution:p.conflict_resolution,collections:p.collections,labels:p.labels||{}};
+  const payload={name:p.name,service:p.service,a:p.a,b:p.b,direction:p.direction||'both',
+                 conflict_resolution:p.conflict_resolution,collections:p.collections,labels:p.labels||{}};
   if(!p._new) payload.id=pid;
   try{ const r=await api('/api/pairs',{method:'POST',body:JSON.stringify(payload)});
-       CFG=r.config; renderPairs(); toast('Pair saved ✓');
+       CFG=r.config; renderPairs(); toast('Pair saved');
   }catch(e){ toast(e.message,true); }
 }
 
@@ -398,30 +528,32 @@ function clearDialog(pid, side){
   if(p._new){ toast('Save the pair first',true); return; }
   const accId=side==='a'?p.a:p.b;
   const acc=CFG.accounts[accId]||{};
-  const accName=acc.name||accId;
+  const accNm=acc.name||accId;
   const what=p.service==='calendar'?'calendars':'address books';
   const one=p.service==='calendar'?'calendar':'address book';
   const labels=p.labels||{};
   const collOptions=(p.collections||[]).map(c=>`<option value="${esc(c[0])}">${esc(labels[c[0]]||c[0])}</option>`).join('')
-    + `<option value="">— All mapped ${what} —</option>`;
+    + `<option value="">All mapped ${what}</option>`;
   const dlg=document.createElement('div'); dlg.className='overlay';
-  dlg.innerHTML=`<div class="dialog">
-    <h2>Clear on ${esc(accName)} <span class="muted">(side ${side.toUpperCase()})</span></h2>
-    <div class="note warn">⚠️ This permanently deletes items from the selected ${one} on
-      <b>${esc(accName)}</b>. Use it to empty a side before a one-way first sync (then mirror from
-      the other side).${acc.kind==='google'?'<br>Note: clearing Google is best-effort.':''}</div>
-    <label>Which ${one}?<select id="clr-coll">${collOptions}</select></label>
+  dlg.innerHTML=`<div class="dialog" role="dialog" aria-modal="true">
+    <h2>Clear ${esc(one)} on ${esc(accNm)}</h2>
+    <div class="note warn">This permanently deletes items from the selected ${esc(one)} on
+      <b>${esc(accNm)}</b> — side ${side.toUpperCase()}. There is no undo. Use it to empty one side
+      before a one-way first sync, then mirror from the other side.${acc.kind==='google'?' Clearing Google is best-effort.':''}</div>
+    <label style="margin-top:12px">Which ${esc(one)}?<select id="clr-coll">${collOptions}</select></label>
     ${p.service==='calendar'
-      ? `<label>Only items newer than N months <span class="muted">(empty or 0 = everything)</span>
-           <input id="clr-months" type="number" min="0" placeholder="0"></label>`
-      : `<p class="hint">Contacts have no date, so a time window doesn't apply — this clears all mapped address books.</p>`}
-    <div class="row gap" style="margin-top:12px">
+      ? `<label style="margin-top:12px">Only items newer than (months)
+           <input id="clr-months" type="number" min="0" placeholder="0"></label>
+         <p class="hint">Empty or 0 clears everything.</p>`
+      : `<p class="hint">Contacts carry no date, so a time window does not apply.</p>`}
+    <div class="row gap wrap" style="margin-top:16px">
       <button class="btn" id="clr-preview">Preview</button>
-      <button class="btn danger" id="clr-confirm" disabled>Delete</button>
+      <button class="btn danger filled" id="clr-confirm" disabled>Delete items</button>
       <button class="btn" id="clr-cancel">Cancel</button>
     </div>
     <p id="clr-msg" class="hint"></p></div>`;
   document.body.appendChild(dlg);
+  dlg.addEventListener('keydown', e=>{ if(e.key==='Escape') dlg.remove(); });
   const months=()=>{ const el=dlg.querySelector('#clr-months'); return el?(parseInt(el.value)||0):0; };
   const coll=()=>dlg.querySelector('#clr-coll').value;
   const msg=dlg.querySelector('#clr-msg'), confirmBtn=dlg.querySelector('#clr-confirm');
@@ -429,23 +561,23 @@ function clearDialog(pid, side){
     if(el) el.onchange=()=>{ confirmBtn.disabled=true; msg.textContent='Preview again after changing this.'; }; });
   dlg.querySelector('#clr-cancel').onclick=()=>dlg.remove();
   dlg.querySelector('#clr-preview').onclick=async()=>{
-    msg.textContent='checking… (can take a while for large calendars)'; confirmBtn.disabled=true;
+    msg.textContent='Checking — this can take a while for large calendars.'; confirmBtn.disabled=true;
     try{
       const r=await api('/api/clear/preview',{method:'POST',body:JSON.stringify({pair:pid,side,months:months(),collection:coll()})});
-      let t=`${r.count} item(s) would be deleted from ${r.account}.`;
-      if(r.samples&&r.samples.length) t+=' e.g. '+r.samples.slice(0,5).join(', ');
-      if(r.errors&&r.errors.length) t+=' — issues: '+r.errors.join('; ');
+      let t=r.count+' item'+(r.count===1?'':'s')+' would be deleted from '+r.account+'.';
+      if(r.samples&&r.samples.length) t+=' For example: '+r.samples.slice(0,5).join(', ');
+      if(r.errors&&r.errors.length) t+=' Issues: '+r.errors.join('; ');
       msg.textContent=t; confirmBtn.disabled = r.count===0;
-    }catch(e){ msg.textContent='Error: '+e.message; }
+    }catch(e){ msg.textContent=e.message; }
   };
   confirmBtn.onclick=async()=>{
-    if(!confirm('Permanently delete these items from '+accName+'? This cannot be undone.'))return;
-    msg.textContent='deleting…';
+    if(!confirm('Permanently delete these items from '+accNm+'? This cannot be undone.'))return;
+    msg.textContent='Deleting…';
     try{
       const r=await api('/api/clear',{method:'POST',body:JSON.stringify({pair:pid,side,months:months(),collection:coll()})});
-      toast('Deleted '+r.deleted+' item(s) from '+r.account);
+      toast('Deleted '+r.deleted+' item'+(r.deleted===1?'':'s')+' from '+r.account);
       dlg.remove();
-    }catch(e){ msg.textContent='Error: '+e.message; }
+    }catch(e){ msg.textContent=e.message; }
   };
 }
 
@@ -453,30 +585,30 @@ function fixDialog(pid){
   const p=CFG.pairs[pid];
   if(p._new){ toast('Save the pair first',true); return; }
   const what=p.service==='calendar'?'calendars':'address books';
-  const accName=id=>(CFG.accounts[id]||{}).name||id;
   const collOptions=(p.collections||[]).map(c=>`<option value="${esc(c[0])}">${esc((p.labels||{})[c[0]]||c[0])}</option>`).join('')
-    + `<option value="">— All mapped ${what} —</option>`;
+    + `<option value="">All mapped ${what}</option>`;
   const dlg=document.createElement('div'); dlg.className='overlay';
-  dlg.innerHTML=`<div class="dialog">
-    <h2>Fix over-long UIDs</h2>
-    <div class="note warn">Rewrites items whose UID is longer than the limit to a short, safe UID
-      (e.g. 64-char Outlook UIDs that iCloud rejects with “Not Found”). The item keeps its content
-      but gets a new identity on the chosen side. Run it on the side that holds the bad items
-      (usually the source), then sync.</div>
-    <div class="grid2">
+  dlg.innerHTML=`<div class="dialog" role="dialog" aria-modal="true">
+    <h2>Fix long UIDs</h2>
+    <div class="note warn">Rewrites items whose UID is longer than the limit to a short one — for
+      example the 64-character Outlook UIDs that iCloud rejects with "Not Found". The item keeps
+      its content but gets a new identity on the side you choose. Run it on the side that holds
+      them, usually the source, then sync.</div>
+    <div class="grid2" style="margin-top:12px">
       <label>Side<select id="fix-side">
         <option value="a">A — ${esc(accName(p.a))}</option>
         <option value="b">B — ${esc(accName(p.b))}</option></select></label>
       <label>${p.service==='calendar'?'Calendar':'Address book'}<select id="fix-coll">${collOptions}</select></label>
-      <label>Rewrite UIDs longer than (chars)<input id="fix-th" type="number" min="20" value="50"></label>
+      <label>Rewrite UIDs longer than (characters)<input id="fix-th" type="number" min="20" value="50"></label>
     </div>
-    <div class="row gap" style="margin-top:12px">
+    <div class="row gap wrap" style="margin-top:16px">
       <button class="btn" id="fix-preview">Preview</button>
-      <button class="btn danger" id="fix-confirm" disabled>Fix</button>
+      <button class="btn danger filled" id="fix-confirm" disabled>Rewrite UIDs</button>
       <button class="btn" id="fix-cancel">Cancel</button>
     </div>
     <p id="fix-msg" class="hint"></p></div>`;
   document.body.appendChild(dlg);
+  dlg.addEventListener('keydown', e=>{ if(e.key==='Escape') dlg.remove(); });
   const body=()=>({pair:pid, side:dlg.querySelector('#fix-side').value,
     collection:dlg.querySelector('#fix-coll').value, threshold:parseInt(dlg.querySelector('#fix-th').value)||50});
   const msg=dlg.querySelector('#fix-msg'), confirmBtn=dlg.querySelector('#fix-confirm');
@@ -484,45 +616,47 @@ function fixDialog(pid){
     if(el) el.onchange=()=>{ confirmBtn.disabled=true; msg.textContent='Preview again after changing this.'; }; });
   dlg.querySelector('#fix-cancel').onclick=()=>dlg.remove();
   dlg.querySelector('#fix-preview').onclick=async()=>{
-    msg.textContent='checking… (reads every item, can take a while)'; confirmBtn.disabled=true;
+    msg.textContent='Checking — this reads every item and can take a while.'; confirmBtn.disabled=true;
     try{
       const r=await api('/api/repair/preview',{method:'POST',body:JSON.stringify(body())});
-      let t=`${r.count} item(s) on ${r.account} have UIDs > ${r.threshold} chars.`;
-      if(r.samples&&r.samples.length) t+=' e.g. '+r.samples.slice(0,5).join(', ');
-      if(r.errors&&r.errors.length) t+=' — issues: '+r.errors.slice(0,3).join('; ');
+      let t=r.count+' item'+(r.count===1?'':'s')+' on '+r.account+' have UIDs longer than '+r.threshold+' characters.';
+      if(r.samples&&r.samples.length) t+=' For example: '+r.samples.slice(0,5).join(', ');
+      if(r.errors&&r.errors.length) t+=' Issues: '+r.errors.slice(0,3).join('; ');
       msg.textContent=t; confirmBtn.disabled = r.count===0;
-    }catch(e){ msg.textContent='Error: '+e.message; }
+    }catch(e){ msg.textContent=e.message; }
   };
   confirmBtn.onclick=async()=>{
     if(!confirm('Rewrite these UIDs on '+accName(body().side==='a'?p.a:p.b)+'? Then run a sync.'))return;
-    msg.textContent='fixing…';
+    msg.textContent='Rewriting…';
     try{ const r=await api('/api/repair',{method:'POST',body:JSON.stringify(body())});
-      toast('Rewrote '+r.fixed+' UID(s) — now run a sync'); dlg.remove();
-    }catch(e){ msg.textContent='Error: '+e.message; }
+      toast('Rewrote '+r.fixed+' UID'+(r.fixed===1?'':'s')+' — now run a sync'); dlg.remove();
+    }catch(e){ msg.textContent=e.message; }
   };
 }
 
 async function delPair(pid){
   if(CFG.pairs[pid]._new){ delete CFG.pairs[pid]; renderPairs(); return; }
-  if(!confirm('Delete this pair?'))return;
+  if(!confirm('Delete the pair "'+(CFG.pairs[pid].name||pid)+'"? Calendars and contacts stay '
+    +'untouched; only the mapping goes away.'))return;
   try{ const r=await api('/api/pairs/'+pid,{method:'DELETE'}); CFG=r.config; renderPairs(); }
   catch(e){ toast(e.message,true); }
 }
 
 const _discovering=new Set();
 async function doDiscover(pid){
-  if(CFG.pairs[pid]._new){ toast('Please "Save pair" first',true); return; }
+  if(CFG.pairs[pid]._new){ toast('Save the pair first',true); return; }
   if(_discovering.has(pid)) return;            // ignore double-clicks
   _discovering.add(pid);
   const btn=$('discbtn-'+pid); if(btn) btn.disabled=true;
-  const note=$('disc-'+pid); note.textContent='saving & loading… (10–30s)';
+  const note=$('disc-'+pid); note.textContent='Saving and loading — 10 to 30 seconds.';
   try{
     // persist the current A/B/type first so discovery matches what's shown.
     // register:false → don't let the save spawn its own background discover,
     // which would hold the lock and make the discover below fail with 409.
     const p=CFG.pairs[pid];
     await api('/api/pairs',{method:'POST',body:JSON.stringify({id:pid,name:p.name,service:p.service,
-      a:p.a,b:p.b,direction:p.direction||'both',conflict_resolution:p.conflict_resolution,collections:p.collections,labels:p.labels||{},register:false})});
+      a:p.a,b:p.b,direction:p.direction||'both',conflict_resolution:p.conflict_resolution,
+      collections:p.collections,labels:p.labels||{},register:false})});
     const res=await api('/api/discover',{method:'POST',body:JSON.stringify({pair:pid})});
     discovered[pid]=res;
     note.textContent='';
@@ -531,20 +665,20 @@ async function doDiscover(pid){
       return;
     }
     const na=res.a.collections.length, nb=res.b.collections.length;
-    note.appendChild(document.createTextNode(`A: ${na} · B: ${nb} found`));
+    note.appendChild(document.createTextNode('Found '+na+' on A, '+nb+' on B.'));
     const probs=(res.errors||[]);
     if(probs.length || na===0 || nb===0){
       const body=(probs.join('\n')+'\n\n'+(res.log_tail||'')).trim() || 'No details.';
       if(/accessNotConfigured|has not been used in project|caldav\.googleapis\.com/i.test(body)){
-        const hint=document.createElement('div'); hint.className='note warn'; hint.style.marginTop='6px';
-        hint.innerHTML='⚠️ Enable Google\'s <b>CalDAV API</b> (and <b>CardDAV API</b> for contacts) '+
-          'in your Google Cloud project, wait ~1 min, then retry — '+
-          '<a target="_blank" rel="noopener" href="https://console.cloud.google.com/apis/library/caldav.googleapis.com">Enable CalDAV</a> · '+
-          '<a target="_blank" rel="noopener" href="https://console.cloud.google.com/apis/library/carddav.googleapis.com">Enable CardDAV</a>';
+        const hint=document.createElement('div'); hint.className='note warn'; hint.style.marginTop='8px';
+        hint.innerHTML='Enable Google\'s <b>CalDAV API</b> (and <b>CardDAV API</b> for contacts) '+
+          'in your Google Cloud project, wait about a minute, then try again — '+
+          '<a target="_blank" rel="noopener" href="https://console.cloud.google.com/apis/library/caldav.googleapis.com">CalDAV</a> · '+
+          '<a target="_blank" rel="noopener" href="https://console.cloud.google.com/apis/library/carddav.googleapis.com">CardDAV</a>';
         note.appendChild(hint);
       }
-      const det=document.createElement('details'); det.style.marginTop='6px';
-      det.innerHTML='<summary class="muted">discovery details</summary>';
+      const det=document.createElement('details'); det.style.marginTop='8px';
+      det.innerHTML='<summary class="muted">Discovery details</summary>';
       const pre=document.createElement('pre'); pre.className='logbox'; pre.textContent=body; det.appendChild(pre);
       note.appendChild(det);
     }
@@ -558,18 +692,19 @@ async function doDiscover(pid){
     renderMap(pid);
     if((CFG.pairs[pid].collections||[]).length) markDirty(pid);
     renderBuilder(pid,res);
-  }catch(e){ note.textContent='Error: '+e.message; }
+  }catch(e){ note.textContent=e.message; }
   finally{ _discovering.delete(pid); if(btn) btn.disabled=false; }
 }
 
 function opt(list){ return list.map(c=>`<option value="${esc(c.id)}">${esc(c.name||c.id)}</option>`).join(''); }
 function renderBuilder(pid,res){
   const box=$('builder-'+pid); box.classList.remove('hidden');
-  box.innerHTML=`<div class="row gap wrap">
+  box.innerHTML=`<div class="gs" style="margin-bottom:8px">Add a mapping</div>
+    <div class="row gap wrap" style="align-items:flex-end">
     <label>${esc(res.a.name)} (A)<select id="sa-${pid}">${opt(res.a.collections)}</select></label>
     <label>${esc(res.b.name)} (B)<select id="sb-${pid}">${opt(res.b.collections)}</select></label>
-    <label>Short name<input id="sn-${pid}" placeholder="e.g. work"></label>
-    <button class="btn" onclick="addMap('${pid}')">+ Mapping</button></div>`;
+    <label>Short name<input id="sn-${pid}" placeholder="work"></label>
+    <button class="btn" onclick="addMap('${pid}')">Add mapping</button></div>`;
   const sa=$('sa-'+pid);
   sa.onchange=()=>{ const c=res.a.collections.find(x=>x.id===sa.value);
     if(c&&!$('sn-'+pid).value)$('sn-'+pid).value=(c.name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''); };
@@ -578,7 +713,7 @@ function renderBuilder(pid,res){
 function addMap(pid){
   const aid=$('sa-'+pid).value, bid=$('sb-'+pid).value;
   const sn=($('sn-'+pid).value||'').trim()||('map'+(CFG.pairs[pid].collections.length+1));
-  if(!aid||!bid){ toast('Select both sides',true); return; }
+  if(!aid||!bid){ toast('Pick a collection on both sides',true); return; }
   const dd=CFG.pairs[pid].direction||'both', dc=CFG.pairs[pid].conflict_resolution||'a wins';
   CFG.pairs[pid].collections.push([sn,aid,bid,dd,dc]);
   // remember the real calendar/address-book name for the activity feed
@@ -594,8 +729,8 @@ fillGeneral(); renderAccounts(); renderPairs();
 
 // feedback after returning from Google's consent screen
 const qs=new URLSearchParams(location.search);
-if(qs.get('google')==='connected'){ toast('Google connected ✓'); }
-else if(qs.get('google')==='error'){ toast('Google connect failed: '+(qs.get('msg')||''), true); }
+if(qs.get('google')==='connected'){ toast('Google connected'); }
+else if(qs.get('google')==='error'){ toast('Could not connect Google: '+(qs.get('msg')||''), true); }
 if(qs.has('google')){ history.replaceState({}, '', '/config'); }
 </script>
 {% endblock %}

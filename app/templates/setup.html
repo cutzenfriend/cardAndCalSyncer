@@ -1,17 +1,19 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="auto">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <title>{{ app_name }} · Setup</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('cacs-theme')||'auto';}catch(e){}</script>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body class="authpage">
   <div class="authcard">
     <div class="brand big">Ca<span>Cs</span></div>
-    <p class="sub">cardAndCalSyncer · First-time setup</p>
-    <p class="hint">Create the administrator account for the web UI.</p>
+    <p class="sub">Welcome — create the account you will sign in with.</p>
     <form id="f" onsubmit="return submitForm(event)">
-      <label>Username<input id="u" autocomplete="username" required></label>
+      <label>Username<input id="u" autocomplete="username" required autofocus></label>
       <label>Password<input id="p" type="password" autocomplete="new-password" minlength="6" required></label>
       <label>Repeat password<input id="p2" type="password" autocomplete="new-password" required></label>
       <button class="btn primary wide" type="submit">Create account</button>
@@ -23,10 +25,11 @@
     e.preventDefault();
     const p=document.getElementById('p').value, p2=document.getElementById('p2').value;
     const msg=document.getElementById('msg');
-    if(p!==p2){ msg.textContent='Passwords do not match'; return false; }
+    if(p!==p2){ msg.textContent='The two passwords are different.'; return false; }
+    if(p.length<6){ msg.textContent='Use at least 6 characters.'; return false; }
     const r=await fetch('/api/setup',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({username:document.getElementById('u').value,password:p})});
-    if(r.ok){ location.href='/'; } else { msg.textContent=(await r.json()).detail||'Error'; }
+    if(r.ok){ location.href='/'; } else { msg.textContent=(await r.json()).detail||'Could not create the account.'; }
     return false;
   }
   </script>

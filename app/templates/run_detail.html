@@ -2,24 +2,27 @@
 {% block title %}{{ app_name }} · Run #{{ run.id }}{% endblock %}
 {% block nav_runs %}active{% endblock %}
 {% block content %}
-<a class="back" href="/runs">← Runs</a>
-<h1>Run #{{ run.id }} <span class="pill {{ run.status }}">{{ run.status }}</span></h1>
+<a class="back" href="/runs">‹ Runs</a>
+<div class="pagehead">
+  <h1>Run #{{ run.id }} <span class="pill {{ run.status }}">{{ run.status }}</span></h1>
+</div>
 <div class="meta">
-  <span>Kind: <b>{{ run.kind }}</b></span>
-  <span>Pair: <b>{{ run.pair or 'all' }}</b></span>
-  <span>Mapping: <b>{{ run.collection or '—' }}</b></span>
-  <span>Trigger: <b>{{ run.trigger }}</b></span>
-  <span>Started: <b>{{ run.started_at }}</b></span>
-  <span>Finished: <b>{{ run.finished_at or '–' }}</b></span>
-  <span>rc: <b>{{ run.rc }}</b></span>
-  <span>+{{ run.n_create }} ~{{ run.n_update }} −{{ run.n_delete }} · {{ run.n_errors }} errors</span>
+  <span>Kind <b>{{ run.kind }}</b></span>
+  <span>Pair <b>{{ run.pair or 'all' }}</b></span>
+  <span>Mapping <b>{{ run.collection or '—' }}</b></span>
+  <span>Trigger <b>{{ run.trigger }}</b></span>
+  <span>Started <b class="ts">{{ run.started_at }}</b></span>
+  <span>Finished <b class="ts">{{ run.finished_at or '–' }}</b></span>
+  <span>Exit code <b>{{ run.rc }}</b></span>
+  <span>Created / updated / deleted <b class="num">{{ run.n_create }} / {{ run.n_update }} / {{ run.n_delete }}</b></span>
+  <span>Errors <b class="num">{{ run.n_errors }}</b></span>
 </div>
 
 {% if activities %}
-<h2>Activities</h2>
-{% include "_activity_table.html" %}
+<div class="sectionhead"><h2>What changed</h2></div>
+<section class="group">{% include "_activity_table.html" %}</section>
 {% endif %}
 
-<h2>Log</h2>
+<div class="sectionhead"><h2>Log</h2></div>
 <pre class="logbox">{{ run.log }}</pre>
 {% endblock %}

@@ -1,26 +1,40 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="auto">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <title>{% block title %}{{ app_name }}{% endblock %}</title>
+  <script>
+    // Apply the saved appearance before first paint so the page never flashes.
+    try{ var t=localStorage.getItem('cacs-theme')||'auto';
+         document.documentElement.dataset.theme=t; }catch(e){}
+  </script>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="/">Ca<span>Cs</span></a>
-    <nav>
+    <nav aria-label="Sections">
       <a href="/" class="{% block nav_dash %}{% endblock %}">Dashboard</a>
       <a href="/activity" class="{% block nav_act %}{% endblock %}">Activity</a>
       <a href="/runs" class="{% block nav_runs %}{% endblock %}">Runs</a>
       <a href="/logs" class="{% block nav_logs %}{% endblock %}">Logs</a>
       <a href="/config" class="{% block nav_cfg %}{% endblock %}">Configuration</a>
     </nav>
-    <span id="livebadge" class="badge badge-idle">…</span>
-    <button id="stopbtn" class="btn small danger hidden" onclick="cancelOp()">Stop</button>
-    <a href="/logout" class="logout" title="Sign out">⎋</a>
+    <div class="bar-tools">
+      <span id="livebadge" class="badge badge-idle">Checking</span>
+      <button id="stopbtn" class="btn small danger hidden" onclick="cancelOp()">Stop</button>
+      <div class="seg" id="themeseg" role="group" aria-label="Appearance">
+        <button type="button" data-theme-set="auto"  title="Follow the system appearance">Auto</button>
+        <button type="button" data-theme-set="light" title="Always light" aria-label="Light">☀</button>
+        <button type="button" data-theme-set="dark"  title="Always dark"  aria-label="Dark">☾</button>
+      </div>
+      <a href="/logout" class="icon-btn" title="Sign out" aria-label="Sign out">⎋</a>
+    </div>
   </header>
-  <main class="container">
+  <main class="container{% block container_class %}{% endblock %}">
     {% block content %}{% endblock %}
   </main>
   <script>
@@ -30,22 +44,65 @@
       const ct = r.headers.get('content-type')||'';
       return ct.includes('json') ? r.json() : r.text();
     }
+
+    // --- appearance: Auto follows the system; Light/Dark override it ------
+    function setTheme(t){
+      document.documentElement.dataset.theme=t;
+      try{ localStorage.setItem('cacs-theme',t); }catch(e){}
+      document.querySelectorAll('#themeseg button').forEach(b=>
+        b.setAttribute('aria-pressed', String(b.dataset.themeSet===t)));
+    }
+    document.querySelectorAll('#themeseg button').forEach(b=>
+      b.onclick=()=>setTheme(b.dataset.themeSet));
+    setTheme(document.documentElement.dataset.theme||'auto');
+
+    // --- live status ------------------------------------------------------
+    function relTime(sec){
+      if(sec==null) return '';
+      if(sec<60) return sec+' s';
+      if(sec<3600) return Math.round(sec/60)+' min';
+      return Math.round(sec/360)/10+' h';
+    }
     async function refreshBadge(){
       try{
         const s = await api('/api/status');
         const b = document.getElementById('livebadge');
         const stop = document.getElementById('stopbtn');
-        if(s.busy){ b.textContent='running…'+(s.busy_for!=null?' '+s.busy_for+'s':''); b.className='badge badge-run'; stop.classList.remove('hidden'); }
-        else if(!s.sync_enabled){ b.textContent='paused'; b.className='badge badge-off'; stop.classList.add('hidden'); }
-        else { const eta = s.next_run_in!=null ? ' · next in '+s.next_run_in+'s':'';
-               b.textContent='active'+eta; b.className='badge badge-ok'; stop.classList.add('hidden'); }
-      }catch(e){ /* ignore */ }
+        if(s.busy){
+          b.textContent='Running'+(s.busy_for!=null?' · '+relTime(s.busy_for):'');
+          b.className='badge badge-run'; stop.classList.remove('hidden');
+        } else if(!s.sync_enabled){
+          b.textContent='Paused'; b.className='badge badge-off'; stop.classList.add('hidden');
+        } else {
+          b.textContent='Active'+(s.next_run_in!=null?' · next in '+relTime(s.next_run_in):'');
+          b.className='badge badge-ok'; stop.classList.add('hidden');
+        }
+      }catch(e){ /* keep the last known state */ }
     }
     async function cancelOp(){
       try{ await api('/api/cancel',{method:'POST',body:'{}'}); }catch(e){}
       setTimeout(refreshBadge, 300);
     }
     setInterval(refreshBadge, 4000); refreshBadge();
+
+    // Timestamps are stored as ISO; show them the way a person reads a clock.
+    function fmtStamps(root){
+      (root||document).querySelectorAll('.ts').forEach(el=>{
+        const raw=el.dataset.ts||el.textContent.trim();
+        const d=new Date(raw);
+        if(isNaN(d)) return;
+        el.dataset.ts=raw; el.title=raw;
+        const today=new Date(), sameDay=d.toDateString()===today.toDateString();
+        const time=d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+        el.textContent = sameDay ? time
+          : d.toLocaleDateString([], {day:'2-digit', month:'short'})+', '+time;
+      });
+    }
+    fmtStamps();
+
+    function toast(m,bad){ const t=document.createElement('div');
+      t.className='toast'+(bad?' bad':''); t.setAttribute('role','status'); t.textContent=m;
+      document.body.appendChild(t); setTimeout(()=>t.remove(),3000); }
   </script>
   {% block scripts %}{% endblock %}
 </body>
