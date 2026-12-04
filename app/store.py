@@ -4,7 +4,8 @@ Model:
   accounts[<id>]  = { name, kind, ... }        # kind: icloud | google | caldav
   pairs[<id>]     = { name, service, a, b, conflict_resolution, collections }
   auth            = { username, pw_salt, pw_hash, secret }
-  alerts          = { apprise_urls, on_failure, on_recovery }
+  alerts          = { apprise_urls, on_failure, on_recovery, on_drift }
+  counts          = { daily, hour }            # daily item-count check
 
 A storage is generated per (account, service); its name is deterministic (see
 storage_name) and is exactly what shows up in the vdirsyncer logs.
@@ -31,7 +32,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "auth": {"username": "", "pw_salt": "", "pw_hash": "", "secret": ""},
     "accounts": {},
     "pairs": {},
-    "alerts": {"apprise_urls": [], "on_failure": True, "on_recovery": True},
+    "alerts": {"apprise_urls": [], "on_failure": True, "on_recovery": True,
+               "on_drift": True},
+    "counts": {"daily": True, "hour": 3},
 }
 
 

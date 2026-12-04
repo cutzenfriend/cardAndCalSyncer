@@ -420,22 +420,30 @@ class Runner:
         }
 
     # --- item counts (read-only inventory) ---------------------------------
-    async def count_items(self, pair: str | None = None) -> dict[str, Any]:
+    async def count_items(self, pair: str | None = None,
+                          trigger: str = "manual") -> dict[str, Any]:
         """Count the items present on both sides of every mapping, so the UI and
-        the logs show the real stock (e.g. 412 contacts on iCloud vs Google)."""
+        the logs show the real stock (e.g. 412 contacts on iCloud vs Google).
+
+        The result is stored (dashboard shows it without re-counting) and, on a
+        scheduled check, drift between the two sides raises a notification."""
         async with self._lock:
             self.busy = True
             self.busy_since = time.time()
             self._op_task = asyncio.current_task()
             run_id = None
             try:
-                run_id = self.db.start_run("counts", pair, "manual", _now())
+                run_id = self.db.start_run("counts", pair, trigger, _now())
                 res = await asyncio.wait_for(
                     counts_mod.count_pairs(self.store, pair), timeout=600)
                 text = counts_mod.summary_text(res)
                 ok = not res.get("error")
                 for line in text.splitlines():
                     log.info("counts: %s", line)
+                if not pair:            # a full check is what the dashboard shows
+                    counts_mod.save_last(res, trigger=trigger)
+                if trigger == "scheduled":
+                    self._maybe_count_alert(self.store.get(), res, run_id)
                 self.db.finish_run(run_id, status="success" if ok else "failed",
                                    finished_at=_now(), rc=0 if ok else -1,
                                    n_create=0, n_update=0, n_delete=0,
@@ -522,6 +530,29 @@ class Runner:
         elif status == "success" and prev_status == "failed" and al.get("on_recovery", True):
             alerts.notify(urls, "✅ CaCs: sync recovered",
                           f"Run #{run_id} succeeded.", kind="success")
+
+    def _maybe_count_alert(self, cfg: dict[str, Any], res: dict[str, Any],
+                           run_id: int) -> None:
+        """Notify when the two sides of a mapping hold a different number of
+        items — and once more when that drift is gone. Identical drift is not
+        re-sent, so a known difference alerts once, not every day."""
+        al = cfg.get("alerts", {})
+        urls = al.get("apprise_urls", [])
+        if not urls or not al.get("on_drift", True):
+            return
+        sig = counts_mod.drift_signature(res)
+        prev = counts_mod.load_last().get("drift_notified", "")
+        if sig and sig != prev:
+            rows = counts_mod.drift_rows(res)
+            alerts.notify(urls,
+                          f"⚠️ CaCs: {len(rows)} mapping(s) out of sync",
+                          counts_mod.drift_body(res), kind="warning")
+        elif not sig and prev:
+            alerts.notify(urls, "✅ CaCs: item counts back in sync",
+                          counts_mod.summary_text(res), kind="success")
+        if sig != prev:
+            counts_mod.save_last(res, trigger="scheduled",
+                                 extra={"drift_notified": sig})
 
     # --- clear (destructive) -----------------------------------------------
     async def clear(self, pair: str, side: str, months: int, execute: bool,

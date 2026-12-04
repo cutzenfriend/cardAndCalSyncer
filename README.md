@@ -26,9 +26,12 @@ parses its output into a SQLite DB and shows everything in the browser.
 - **Web UI** (port 8080): dashboard, activity (what/when/where/source→target), runs, live logs
 - **Fully configurable in the UI**: accounts, pairs, discovery, mappings, interval
 - **Login** with "stay signed in" and a guided first-time setup
-- **Alerts** via [Apprise](https://github.com/caronc/apprise) (email, ntfy, Telegram, Discord …)
+- **Alerts** via [Apprise](https://github.com/caronc/apprise) (email, ntfy, Telegram, Discord …):
+  on failure, on recovery, and on **item-count drift** between the two sides
 - **Item counts** (Dashboard → *Count now*): lists both sides of every mapping and shows the real stock
-  (e.g. `iCloud 412 vs Google 412 — in sync`, or `Δ +3`) plus totals per platform; written to the run log too
+  (e.g. `iCloud 412 vs Google 412 — in sync`, or `Δ +3`) plus totals per platform; written to the run log too.
+  Runs **once a day on its own** (hour configurable) and **alerts** when the two sides of a mapping
+  hold a different number of items — and once more when that is fixed
 - **Healthcheck**, logs in `docker logs` and a file, bind mounts, non-root container
 
 ## Screenshots
@@ -144,7 +147,7 @@ the copy-paste.) The token is refreshed automatically afterwards — one-time st
 
 | Page | Content |
 |---|---|
-| **Dashboard** | status, next run, totals, recent runs & activity, manual sync, pause, and **Item counts** — how many items each side of every mapping actually holds, with per-platform totals |
+| **Dashboard** | status, next run, totals, recent runs & activity, manual sync, pause, and **Item counts** — how many items each side of every mapping actually holds, with per-platform totals; the last result (manual or from the daily check) is shown on load |
 | **Activity** | each object: time · action (created/updated/deleted) · pair · **calendar name** · **source → target** · item (title + date when resolvable, else UID). Filter by action/pair/time window, clear the log, and **Resolve names** to backfill titles by matching UIDs against the calendars |
 | **Runs** | every sync/discover with counts, status, rc and the full log |
 | **Logs** | live tail of `vdirsyncer.log` |
@@ -194,6 +197,7 @@ Set these in the `environment:` block of your compose file (all optional):
 | `APPRISE_URLS` | comma-separated alert targets |
 | `SYNC_INTERVAL` | start interval in seconds (changeable in the UI) |
 | `LOG_LEVEL` | `INFO` (default) / `DEBUG` |
+| `TZ` | timezone for the daily item-count check's hour (container default is UTC), e.g. `Europe/Berlin` |
 
 ## Architecture
 

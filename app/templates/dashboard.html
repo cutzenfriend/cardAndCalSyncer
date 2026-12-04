@@ -63,39 +63,58 @@ under <a href="/config">Configuration</a>.</div>
     try{ await api('/api/stats/reset',{method:'POST',body:'{}'}); toast('Totals reset'); setTimeout(()=>location.reload(),600);}
     catch(e){ toast(e.message,true); }
   }
+  const cntEsc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  function renderCounts(r){
+    const out=document.getElementById('counts');
+    const cell=d=> d.count!=null ? cntEsc(d.account)+': <b>'+d.count+'</b>'
+                                 : cntEsc(d.account)+': <span class="err">'+cntEsc(d.error||'?')+'</span>';
+    let h='<table class="tbl"><thead><tr><th>Type</th><th>Pair</th><th>Calendar / Address book</th>'
+        + '<th>Side A</th><th>Side B</th><th>Status</th></tr></thead><tbody>';
+    for(const x of (r.rows||[])){
+      const st = x.match===true ? '<span class="pill success">in sync</span>'
+               : x.match===false ? '<span class="pill failed">Δ '+(x.diff>0?'+':'')+x.diff+'</span>'
+               : '<span class="pill running">unknown</span>';
+      h+='<tr><td data-label="Type">'+cntEsc(x.service)+'</td>'
+       + '<td data-label="Pair">'+cntEsc(x.pair)+'</td>'
+       + '<td data-label="Calendar / Address book">'+cntEsc(x.label)+'</td>'
+       + '<td data-label="Side A">'+cell(x.a)+'</td>'
+       + '<td data-label="Side B">'+cell(x.b)+'</td>'
+       + '<td data-label="Status">'+st+'</td></tr>';
+    }
+    if(!(r.rows||[]).length) h+='<tr><td colspan="6" class="muted">No mappings yet.</td></tr>';
+    h+='</tbody></table>';
+    if((r.totals||[]).length){
+      h+='<div class="row gap wrap" style="margin-top:8px">';
+      for(const t of r.totals)
+        h+='<span class="pill running">'+cntEsc(t.account)+' · '+cntEsc(t.service)+': <b>'+t.count+'</b></span>';
+      h+='</div>';
+    }
+    out.innerHTML=h;
+  }
+  async function showLastCounts(){
+    const msg=document.getElementById('cntmsg');
+    try{
+      const r=await api('/api/counts/last');
+      if(!(r.rows||[]).length) return;
+      renderCounts(r);
+      const drift=(r.rows||[]).filter(x=>x.match===false).length;
+      msg.textContent='last check '+(r.checked_at||'?')
+        +(r.trigger==='scheduled'?' (daily)':'')
+        +(drift?' — '+drift+' mapping(s) out of sync':' — all in sync');
+    }catch(e){}
+  }
   async function loadCounts(){
-    const b=document.getElementById('cntbtn'), msg=document.getElementById('cntmsg'), out=document.getElementById('counts');
+    const b=document.getElementById('cntbtn'), msg=document.getElementById('cntmsg');
     const old=b.textContent; b.disabled=true; b.textContent='counting…';
-    msg.textContent='reading both sides — this can take a moment…'; out.innerHTML='';
-    const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-    const cell=d=> d.count!=null ? esc(d.account)+': <b>'+d.count+'</b>'
-                                 : esc(d.account)+': <span class="err">'+esc(d.error||'?')+'</span>';
+    msg.textContent='reading both sides — this can take a moment…';
     try{
       const r=await api('/api/counts',{method:'POST',body:'{}'});
       if(r.error){ msg.textContent=r.error; return; }
-      let h='<table class="tbl"><thead><tr><th>Type</th><th>Pair</th><th>Calendar / Address book</th>'
-          + '<th>Side A</th><th>Side B</th><th>Status</th></tr></thead><tbody>';
-      for(const x of (r.rows||[])){
-        const st = x.match===true ? '<span class="pill success">in sync</span>'
-                 : x.match===false ? '<span class="pill failed">Δ '+(x.diff>0?'+':'')+x.diff+'</span>'
-                 : '<span class="pill running">unknown</span>';
-        h+='<tr><td data-label="Type">'+esc(x.service)+'</td>'
-         + '<td data-label="Pair">'+esc(x.pair)+'</td>'
-         + '<td data-label="Calendar / Address book">'+esc(x.label)+'</td>'
-         + '<td data-label="Side A">'+cell(x.a)+'</td>'
-         + '<td data-label="Side B">'+cell(x.b)+'</td>'
-         + '<td data-label="Status">'+st+'</td></tr>';
-      }
-      if(!(r.rows||[]).length) h+='<tr><td colspan="6" class="muted">No mappings yet.</td></tr>';
-      h+='</tbody></table>';
-      if((r.totals||[]).length){
-        h+='<div class="row gap wrap" style="margin-top:8px">';
-        for(const t of r.totals)
-          h+='<span class="pill running">'+esc(t.account)+' · '+esc(t.service)+': <b>'+t.count+'</b></span>';
-        h+='</div>';
-      }
-      out.innerHTML=h;
-      msg.textContent='checked '+new Date().toLocaleTimeString()+' — also written to the run log';
+      renderCounts(r);
+      const drift=(r.rows||[]).filter(x=>x.match===false).length;
+      msg.textContent='checked '+new Date().toLocaleTimeString()
+        +(drift?' — '+drift+' mapping(s) out of sync':' — all in sync')
+        +' · also written to the run log';
     }catch(e){ msg.textContent='Error: '+e.message; }
     finally{ b.disabled=false; b.textContent=old; }
   }
@@ -106,5 +125,6 @@ under <a href="/config">Configuration</a>.</div>
   function toast(m,bad){ const t=document.createElement('div'); t.className='toast'+(bad?' bad':''); t.textContent=m;
     document.body.appendChild(t); setTimeout(()=>t.remove(),3000); }
   refreshToggle();
+  showLastCounts();
 </script>
 {% endblock %}

@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import confgen
+import counts as counts_mod
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
@@ -80,6 +81,34 @@ async def _scheduler() -> None:
         await asyncio.sleep(interval)
 
 
+async def _counts_scheduler() -> None:
+    """Run one item-count check per day, at the configured local hour.
+
+    Wakes every 5 min and compares the configured hour with the clock, so a
+    changed hour takes effect without a restart and a restart doesn't repeat a
+    check that already ran today (the day is remembered in /data/counts.json).
+    """
+    await asyncio.sleep(60)
+    while True:
+        try:
+            cfg = store.get()
+            c = cfg.get("counts", {}) or {}
+            hour = max(0, min(23, int(c.get("hour", 3))))
+            now = datetime.now()
+            today = now.strftime("%Y-%m-%d")
+            if (c.get("daily", True) and _ready_to_sync(cfg)
+                    and now.hour == hour
+                    and counts_mod.load_last().get("last_daily") != today):
+                counts_mod.mark_daily(today)       # before the run: never loop on failure
+                log.info("counts: daily check (hour %02d)", hour)
+                await runner.count_items(trigger="scheduled")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Daily item-count check failed")
+        await asyncio.sleep(300)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # optional admin bootstrap via env (headless)
@@ -90,9 +119,12 @@ async def lifespan(app: FastAPI):
             log.info("Admin created from ADMIN_USERNAME/ADMIN_PASSWORD")
     task = asyncio.create_task(_scheduler())
     _bg_tasks.add(task)
+    ctask = asyncio.create_task(_counts_scheduler())
+    _bg_tasks.add(ctask)
     log.info("%s started – data dir: %s", APP_NAME, DATA_DIR)
     yield
     task.cancel()
+    ctask.cancel()
 
 
 app = FastAPI(title=APP_NAME, lifespan=lifespan)
@@ -419,7 +451,7 @@ def api_get_config(_: str = Depends(require_api)):
 @app.post("/api/config")
 async def api_save_config(request: Request, _: str = Depends(require_api)):
     body = await request.json()
-    allowed = {k: body[k] for k in ("interval_seconds", "sync_enabled", "base_url", "alerts") if k in body}
+    allowed = {k: body[k] for k in ("interval_seconds", "sync_enabled", "base_url", "alerts", "counts") if k in body}
     cfg = store.save(allowed)
     return {"ok": True, "ready": _ready_to_sync(cfg)}
 
@@ -625,6 +657,12 @@ async def api_counts(request: Request, _: str = Depends(require_api)):
         raise HTTPException(400, "Unknown pair")
     _require_idle()
     return await runner.count_items(pair)
+
+
+@app.get("/api/counts/last")
+def api_counts_last(_: str = Depends(require_api)):
+    """The stored result of the last full check (manual or daily)."""
+    return counts_mod.load_last() or {"rows": [], "totals": []}
 
 
 @app.post("/api/diagnose")

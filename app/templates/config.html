@@ -17,9 +17,16 @@
   <h3>Notifications (Apprise)</h3>
   <p class="hint">One URL per line (<code>mailto://…</code>, <code>tgram://…</code>, <code>ntfy://…</code>)</p>
   <textarea id="apprise" rows="2"></textarea>
-  <div class="row gap">
+  <div class="row gap wrap">
     <label class="chk"><input type="checkbox" id="al_fail"> on failure</label>
     <label class="chk"><input type="checkbox" id="al_rec"> on recovery</label>
+    <label class="chk" title="Notify when the two sides of a mapping hold a different number of items (and once more when that is fixed)"><input type="checkbox" id="al_drift"> on item-count drift</label>
+  </div>
+  <div class="row gap wrap">
+    <label class="chk" title="Count the items on both sides once a day and write the result to the log"><input type="checkbox" id="cnt_daily"> daily item-count check at</label>
+    <label>&nbsp;<input type="number" id="cnt_hour" min="0" max="23" step="1" style="width:5em"> h (server time)</label>
+  </div>
+  <div class="row gap">
     <button class="btn" id="save-general" onclick="saveGeneral()">Save general</button>
     <button class="btn small" onclick="testAlert()" title="Send a test notification to the Apprise URLs above">Send test</button>
     <span id="genmsg" class="muted"></span>
@@ -85,7 +92,10 @@ function fillGeneral(){
   $('baseurl').value=CFG.base_url||'';
   $('apprise').value=(CFG.alerts.apprise_urls||[]).join('\n');
   $('al_fail').checked=CFG.alerts.on_failure; $('al_rec').checked=CFG.alerts.on_recovery;
-  ['interval','enabled','baseurl','apprise','al_fail','al_rec'].forEach(id=>{
+  $('al_drift').checked=CFG.alerts.on_drift!==false;
+  const C=CFG.counts||{}; $('cnt_daily').checked=C.daily!==false;
+  $('cnt_hour').value=(C.hour==null?3:C.hour);
+  ['interval','enabled','baseurl','apprise','al_fail','al_rec','al_drift','cnt_daily','cnt_hour'].forEach(id=>{
     const el=$(id); const ev=(el.type==='checkbox'||el.tagName==='SELECT')?'change':'input';
     el.addEventListener(ev, generalDirty);
   });
@@ -94,10 +104,13 @@ async function saveGeneral(){
   CFG.interval_seconds=parseInt($('interval').value)||300; CFG.sync_enabled=$('enabled').checked;
   CFG.base_url=$('baseurl').value.trim();
   CFG.alerts={apprise_urls:$('apprise').value.split('\n').map(s=>s.trim()).filter(Boolean),
-              on_failure:$('al_fail').checked, on_recovery:$('al_rec').checked};
+              on_failure:$('al_fail').checked, on_recovery:$('al_rec').checked,
+              on_drift:$('al_drift').checked};
+  CFG.counts={daily:$('cnt_daily').checked,
+              hour:Math.max(0,Math.min(23,parseInt($('cnt_hour').value)||0))};
   try{ await api('/api/config',{method:'POST',body:JSON.stringify(
         {interval_seconds:CFG.interval_seconds,sync_enabled:CFG.sync_enabled,
-         base_url:CFG.base_url,alerts:CFG.alerts})});
+         base_url:CFG.base_url,alerts:CFG.alerts,counts:CFG.counts})});
        $('genmsg').textContent='saved ✓'; generalClean(); }catch(e){ $('genmsg').textContent=e.message; }
 }
 async function testAlert(){
