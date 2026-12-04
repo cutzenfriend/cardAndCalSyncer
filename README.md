@@ -1,9 +1,8 @@
 > [!WARNING]
-> ## ⚠️🚨 This tool can COMPLETELY WIPE your calendars and contacts 🚨⚠️
->
-> CaCs makes **real, bidirectional changes** to your live accounts (iCloud, Google, CalDAV …). A wrong sync **direction**, a bad **mapping**, or the **Clear** / **Fix UIDs** tools can **permanently delete or overwrite events and contacts — there is no undo.** 🗑️💥
->
-> 👉 **Back up your data first, and test with a throwaway calendar/address book before syncing anything you care about.** Use entirely at your own risk. 🧪✅
+> **CaCs writes to your live accounts.** A wrong sync direction, a bad mapping or
+> the repair tools can delete or overwrite events and contacts, and there is no
+> undo. Back up your data and test with a throwaway calendar or address book
+> before you point it at anything you care about.
 
 # CaCs · cardAndCalSyncer
 
@@ -225,6 +224,7 @@ A multi-arch build (amd64/arm64):
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 \
+  -t cutzenfriend/cardandcalsyncer:0.1.0-beta \
   -t cutzenfriend/cardandcalsyncer:latest --push .
 ```
 
