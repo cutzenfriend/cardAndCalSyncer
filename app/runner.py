@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import re
 import time
@@ -30,6 +31,47 @@ LINE_CAP = 16384  # max chars kept per output line (truncate huge base64 dumps)
 
 # Housekeeping defaults, overridden per install from config["housekeeping"].
 HK_DEFAULTS = {"log_max_mb": 8, "log_keep": 2, "keep_runs": 500, "run_log_kb": 256}
+
+# How long a mapping waits after its credentials were rejected, per consecutive
+# failure. A 401 is not a transient network error: the password is wrong until
+# someone changes it, and knocking every few minutes gets the account throttled
+# — iCloud stops accepting even a corrected password for a while. After the
+# ladder runs out the mapping is parked until a manual run or a fix releases it.
+AUTH_BACKOFF = (900, 3600, 21600)          # 15 min, 1 h, 6 h
+
+_AUTH_RE = re.compile(
+    r"\b(?:401|403)\b[^\n]*?\b(?:unauthorized|forbidden)\b"
+    r"|\b(?:unauthorized|forbidden)\b[^\n]*?\b(?:401|403)\b", re.I)
+
+
+def auth_retry_delay(attempts: int) -> int | None:
+    """Seconds to wait before the next scheduled attempt, or None once parked."""
+    if attempts <= 0:
+        return AUTH_BACKOFF[0]
+    if attempts <= len(AUTH_BACKOFF):
+        return AUTH_BACKOFF[attempts - 1]
+    return None
+
+
+def _human_delay(seconds: int) -> str:
+    """A delay as a person would say it: "15 min", "1 h", "6 h"."""
+    if seconds < 3600:
+        return f"{round(seconds / 60)} min"
+    hours = seconds / 3600
+    return f"{hours:.0f} h" if hours == int(hours) else f"{hours:.1f} h"
+
+
+def auth_failure(lines: list[str]) -> str | None:
+    """The first line that shows the server rejected our credentials, if any.
+
+    Matched on the rendered output rather than an exception type because the
+    cause reaches us as vdirsyncer's text; it reports a 401 as a generic
+    "Unknown error occurred for <pair>: 401, message='Unauthorized'".
+    """
+    for line in lines:
+        if _AUTH_RE.search(line):
+            return line.strip()[:400]
+    return None
 
 
 def _bounded(value: Any, lo: int, hi: int, fallback: int) -> int:
@@ -168,6 +210,59 @@ class Runner:
     def prune(self) -> None:
         """Drop run history past the configured cap."""
         self.db.prune_runs(housekeeping(self.store.get())["keep_runs"])
+
+    # --- rejected credentials ----------------------------------------------
+    def blocked_until(self, vpair: str) -> float | None:
+        """When this mapping may be tried again on a schedule, if it is held back.
+
+        Returns the unix time to wait for, `math.inf` when parked indefinitely,
+        and None when the mapping is free to run.
+        """
+        b = self.db.auth_block(vpair)
+        if not b:
+            return None
+        if b["retry_at"] is None:
+            return math.inf
+        return float(b["retry_at"]) if time.time() < b["retry_at"] else None
+
+    def _note_auth(self, vpair: str, pair: str | None, collection: str | None,
+                   status: str, rejected: str | None) -> str:
+        """Open, extend or lift this mapping's credential block after a run.
+
+        Returns a note for the run log, so the reason for a long pause is
+        visible where someone looking at a failed run will actually find it.
+        """
+        if status == "success" or not rejected:
+            # Any run that gets through means the credentials work again. A
+            # failure for some other reason is not evidence either way, so the
+            # block is only lifted on an actual success.
+            if status == "success" and self.db.clear_auth_block(vpair):
+                log.info("%s: credentials accepted again — resuming the schedule", vpair)
+            return ""
+        delay = None
+        try:
+            attempts = self.db.note_auth_failure(
+                vpair, pair, collection, rejected, _now(), None)
+            delay = auth_retry_delay(attempts)
+            self.db.set_auth_retry(vpair, None if delay is None else time.time() + delay)
+        except Exception:
+            log.exception("%s: could not record the rejected sign-in", vpair)
+            return ""
+        if delay is None:
+            log.warning("%s: credentials rejected %dx — parked until the next "
+                        "manual run", vpair, attempts)
+            return ("[CaCs] The server rejected these credentials "
+                    f"{attempts} times in a row. This mapping is now parked and "
+                    "will NOT be retried on the schedule — repeated failed "
+                    "sign-ins get the account throttled, and iCloud then refuses "
+                    "even a corrected password for a while. Fix the account "
+                    "password, then start a sync by hand to release it.\n\n")
+        log.warning("%s: credentials rejected (%dx) — next scheduled attempt in %s",
+                    vpair, attempts, _human_delay(delay))
+        return (f"[CaCs] The server rejected these credentials. Holding this "
+                f"mapping back for {_human_delay(delay)} instead of retrying "
+                f"every interval, because repeated failed sign-ins get the "
+                f"account throttled. A manual sync tries again right away.\n\n")
 
     # --- subprocess --------------------------------------------------------
     async def _exec(self, cmd: list[str], secret_env: dict[str, str],
@@ -329,16 +424,23 @@ class Runner:
                 errors: list[str] = []
                 warnings: list[str] = []
                 failed = False
+                skipped = 0
                 last_id = None
                 for short in shorts:
                     r = await self._run_sync_inner(pair, short, trigger)
-                    last_id = r.get("run_id")
+                    last_id = r.get("run_id") or last_id
                     for k in agg:
                         agg[k] += r.get("counts", {}).get(k, 0)
                     errors += r.get("errors", [])
                     warnings += r.get("warnings", [])
                     failed = failed or r.get("status") == "failed"
-                return {"run_id": last_id, "status": "failed" if failed else "success",
+                    skipped += r.get("status") == "skipped"
+                # Nothing ran: every mapping is being held back. Saying "success"
+                # here would report a sync that never happened.
+                status = ("failed" if failed
+                          else "skipped" if skipped == len(shorts)
+                          else "success")
+                return {"run_id": last_id, "status": status,
                         "rc": -1 if failed else 0, "counts": agg,
                         "errors": errors, "warnings": warnings}
             finally:
@@ -348,6 +450,20 @@ class Runner:
 
     async def _run_sync_inner(self, pair: str | None, collection: str | None,
                               trigger: str) -> dict[str, Any]:
+        vpair = vpair_name(pair, collection)
+        # A mapping whose credentials were rejected is held back on the schedule
+        # only. Anything a person starts goes through, because that is how they
+        # test a password they have just corrected.
+        if trigger == "scheduled":
+            until = self.blocked_until(vpair)
+            if until is not None:
+                log.info("%s: skipped — credentials rejected, %s", vpair,
+                         "parked until a manual run" if until == math.inf
+                         else f"next attempt in {_human_delay(int(until - time.time()))}")
+                return {"run_id": None, "status": "skipped", "rc": 0,
+                        "counts": {"create": 0, "update": 0, "delete": 0},
+                        "errors": [], "warnings": []}
+
         cfg = self.store.get()
         prev = self.db.last_run("sync")
         prev_status = prev["status"] if prev else None
@@ -386,9 +502,13 @@ class Runner:
         # for this scoped config, then retry. (Uses this mapping's own pair name,
         # so it never clobbers the shared `<pid>.collections` register cache.)
         if rc != 0 and any("vdirsyncer discover" in l for l in lines):
-            await self._exec(["vdirsyncer", "-v", "INFO", "-c", CONFIG_FILE,
-                              "discover", vpair], secret_env, run_id)
+            _, dsc = await self._exec(["vdirsyncer", "-v", "INFO", "-c", CONFIG_FILE,
+                                       "discover", vpair], secret_env, run_id)
             rc, lines = await self._exec(cmd, secret_env, run_id)
+            # Keep discover's output: when it is discovery that fails, the sync
+            # that follows only repeats "please run vdirsyncer discover" and the
+            # real cause (a 401, a renamed collection) would be dropped here.
+            lines = dsc + ["", "----- sync after discover -----"] + lines
 
         # "Storage … was completely emptied": vdirsyncer's guard against deleting
         # a side to match one that lost all items vs the last status. This is what
@@ -408,10 +528,15 @@ class Runner:
         # traceback is only logged at DEBUG). Retry once at DEBUG (secrets
         # redacted) to capture it — but only for GENUINE failures. A non-zero exit
         # caused purely by skipped items (per-item 412/404) needs no traceback.
-        if parsed.errors or (rc != 0 and not parsed.skipped):
+        # …except when the credentials were rejected: the cause is already in
+        # hand, and the retry would be one more failed sign-in against a server
+        # that is rejecting us.
+        rejected = auth_failure(lines)
+        if not rejected and (parsed.errors or (rc != 0 and not parsed.skipped)):
             dbg = ["vdirsyncer", "-v", "DEBUG", "-c", CONFIG_FILE, "sync", vpair]
             _, dlines = await self._exec(dbg, secret_env, run_id)
             lines = lines + ["", "----- DEBUG retry (redacted) -----"] + dlines
+            rejected = auth_failure(dlines)
 
         enrich_items: list[dict[str, Any]] = []
         for act in parsed.activities:
@@ -462,6 +587,8 @@ class Runner:
         else:
             status = "success"
 
+        block_note = self._note_auth(vpair, pair, collection, status, rejected)
+
         skip_note = ""
         if parsed.skipped:
             shown = ", ".join(f"{s.ident} ({_short_reason(s.reason)})" for s in parsed.skipped[:25])
@@ -474,7 +601,7 @@ class Runner:
             run_id, status=status, finished_at=_now(), rc=rc,
             n_create=counts["create"], n_update=counts["update"],
             n_delete=counts["delete"], n_errors=n_errors,
-            log=skip_note + self._run_log(lines),
+            log=block_note + skip_note + self._run_log(lines),
         )
         self.prune()
 

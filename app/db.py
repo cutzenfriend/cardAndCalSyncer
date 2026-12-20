@@ -42,6 +42,20 @@ CREATE TABLE IF NOT EXISTS activities (
     dst_kind    TEXT
 );
 
+-- Mappings whose credentials the server rejected. Retrying a 401 on every
+-- interval gets the account throttled, so a rejected mapping is held back
+-- until retry_at (NULL = parked: only a manual run or a fix releases it).
+CREATE TABLE IF NOT EXISTS auth_blocks (
+    vpair       TEXT PRIMARY KEY,         -- pair+collection, as vdirsyncer names it
+    pair        TEXT,
+    collection  TEXT,
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    reason      TEXT,
+    first_at    TEXT,
+    last_at     TEXT,
+    retry_at    REAL                      -- unix seconds; NULL = parked
+);
+
 CREATE INDEX IF NOT EXISTS idx_act_run ON activities(run_id);
 CREATE INDEX IF NOT EXISTS idx_act_ts  ON activities(ts);
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at);
@@ -218,6 +232,52 @@ class Database:
     def count_runs(self) -> int:
         with self._cursor() as cur:
             return int(cur.execute("SELECT COUNT(*) FROM runs").fetchone()[0])
+
+    # --- rejected credentials ------------------------------------------------
+    def auth_block(self, vpair: str) -> dict[str, Any] | None:
+        with self._cursor() as cur:
+            row = cur.execute(
+                "SELECT * FROM auth_blocks WHERE vpair=?", (vpair,)).fetchone()
+        return dict(row) if row else None
+
+    def auth_blocks(self) -> list[dict[str, Any]]:
+        with self._cursor() as cur:
+            return [dict(r) for r in cur.execute(
+                "SELECT * FROM auth_blocks ORDER BY first_at")]
+
+    def note_auth_failure(self, vpair: str, pair: str | None, collection: str | None,
+                          reason: str, now_iso: str, retry_at: float | None) -> int:
+        """Record one rejected sign-in and return the new consecutive-failure count.
+
+        first_at is kept across failures so the UI can say how long a mapping has
+        been locked out, not just when it last tried.
+        """
+        with self._cursor() as cur:
+            cur.execute(
+                "INSERT INTO auth_blocks "
+                "  (vpair, pair, collection, attempts, reason, first_at, last_at, retry_at) "
+                "VALUES (?,?,?,1,?,?,?,?) "
+                "ON CONFLICT(vpair) DO UPDATE SET "
+                "  attempts = auth_blocks.attempts + 1, reason = excluded.reason, "
+                "  last_at = excluded.last_at, retry_at = excluded.retry_at",
+                (vpair, pair, collection, reason, now_iso, now_iso, retry_at))
+            return int(cur.execute(
+                "SELECT attempts FROM auth_blocks WHERE vpair=?", (vpair,)).fetchone()[0])
+
+    def set_auth_retry(self, vpair: str, retry_at: float | None) -> None:
+        with self._cursor() as cur:
+            cur.execute("UPDATE auth_blocks SET retry_at=? WHERE vpair=?",
+                        (retry_at, vpair))
+
+    def clear_auth_block(self, vpair: str) -> bool:
+        with self._cursor() as cur:
+            cur.execute("DELETE FROM auth_blocks WHERE vpair=?", (vpair,))
+            return cur.rowcount > 0
+
+    def clear_auth_blocks(self) -> int:
+        with self._cursor() as cur:
+            cur.execute("DELETE FROM auth_blocks")
+            return cur.rowcount
 
     # --- file size -----------------------------------------------------------
     def size(self) -> dict[str, int]:

@@ -221,7 +221,31 @@ def _status_payload() -> dict[str, Any]:
         "ready": _ready_to_sync(cfg),
         "totals": db.stats(),
         "last_run": dict(last) if last else None,
+        "auth_blocks": _auth_blocks(cfg),
     }
+
+
+def _auth_blocks(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Mappings held back because the server rejected their credentials.
+
+    Named with the pair and calendar the person configured, not the internal
+    vdirsyncer pair, so the dashboard can say which account to go and fix.
+    """
+    out = []
+    for b in db.auth_blocks():
+        pair = cfg["pairs"].get(b["pair"] or "", {})
+        retry = b["retry_at"]
+        out.append({
+            "vpair": b["vpair"],
+            "pair": b["pair"],
+            "pair_name": pair.get("name") or b["pair"],
+            "collection": b["collection"],
+            "attempts": b["attempts"],
+            "since": b["first_at"],
+            "parked": retry is None,
+            "retry_in": None if retry is None else max(0, int(retry - time.time())),
+        })
+    return out
 
 
 # --- Setup & login ---------------------------------------------------------
@@ -749,6 +773,20 @@ async def api_toggle(request: Request, _: str = Depends(require_api)):
     enabled = bool(body.get("enabled", True))
     store.save({"sync_enabled": enabled})
     return {"ok": True, "sync_enabled": enabled}
+
+
+@app.post("/api/auth-blocks/release")
+async def api_release_auth(request: Request, _: str = Depends(require_api)):
+    """Let held-back mappings onto the schedule again.
+
+    The hold exists so a wrong password is not retried into a throttle; once the
+    password is corrected there is no reason to keep waiting it out.
+    """
+    body = await request.json() if await request.body() else {}
+    vpair = (body or {}).get("vpair")
+    n = 1 if vpair and db.clear_auth_block(vpair) else (0 if vpair else db.clear_auth_blocks())
+    log.info("released %d held-back mapping(s)", n)
+    return {"ok": True, "released": n}
 
 
 # Reading the whole rolling log to show its last page would pull the entire

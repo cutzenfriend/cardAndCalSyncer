@@ -15,6 +15,8 @@
 </div>
 {% endif %}
 
+<div id="authblocks"></div>
+
 <section class="status">
   <div class="gl">
     {% if status.last_run %}
@@ -180,9 +182,39 @@
     finally{ b.disabled=false; b.textContent=old; }
   }
 
+  // --- mappings held back after a rejected sign-in ----------------------
+  function blockWait(x){
+    if(x.parked) return 'no further attempts until you start one';
+    const s=x.retry_in||0;
+    return 'next attempt in '+(s<60 ? s+' s' : s<3600 ? Math.round(s/60)+' min'
+                                                      : Math.round(s/360)/10+' h');
+  }
+  function renderBlocks(list){
+    const box=document.getElementById('authblocks');
+    if(!(list||[]).length){ box.innerHTML=''; return; }
+    const rows=list.map(x=>'<li><b>'+cEsc(x.pair_name||'')+'</b>'
+      +(x.collection?' · '+cEsc(x.collection):'')
+      +' — rejected '+x.attempts+'&times;, '+blockWait(x)+'</li>').join('');
+    box.innerHTML='<div class="note warn"><b>Credentials rejected.</b> '
+      +'The server turned these mappings away, so they are paused instead of '
+      +'retrying every interval — repeated failed sign-ins get an account '
+      +'throttled, and iCloud then refuses even a corrected password for a while.'
+      +'<ul>'+rows+'</ul>'
+      +'Update the password under <a href="/config">Configuration</a>, then '
+      +'<button class="btn small" onclick="releaseBlocks()">Try again now</button></div>';
+  }
+  async function releaseBlocks(){
+    try{
+      await api('/api/auth-blocks/release',{method:'POST',body:'{}'});
+      await api('/api/sync',{method:'POST',body:'{}'});
+      toast('Retrying'); setTimeout(()=>location.reload(),1500);
+    }catch(e){ toast(e.message,true); }
+  }
+
   async function refreshToggle(){
     const s=await api('/api/status'); const b=document.getElementById('toggleBtn');
     b.textContent = s.sync_enabled ? 'Pause' : 'Resume'; b.dataset.on=s.sync_enabled?'1':'0';
+    renderBlocks(s.auth_blocks);
   }
   async function toggleSync(){
     const b=document.getElementById('toggleBtn'); const on=b.dataset.on==='1';
@@ -190,5 +222,6 @@
     refreshToggle(); refreshBadge();
   }
   refreshToggle(); showLastCounts();
+  setInterval(refreshToggle, 30000);   // keeps the hold's countdown honest
 </script>
 {% endblock %}

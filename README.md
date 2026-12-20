@@ -35,6 +35,12 @@ parses its output into a SQLite DB and shows everything in the browser.
   rotates at a size you set, run history is capped, and the SQLite database is compacted so
   deleted history is actually handed back to the disk. All of it under *Configuration → Housekeeping*,
   with a *Clean up* button for right now
+- **Rejected credentials are not retried into a throttle.** When a server turns a mapping away with
+  a 401 or 403, that mapping is held back — 15 min, then 1 h, then 6 h, then parked — instead of
+  knocking every interval. This matters on iCloud: changing your Apple ID password revokes every
+  app-specific password, and an hour of failed sign-ins gets the account throttled, so iCloud then
+  refuses even a *corrected* password for a while. The Dashboard says which mapping and why, and
+  anything you start by hand ignores the hold, so a fixed password can be tested at once
 - **Healthcheck**, logs in `docker logs` and a file, bind mounts, non-root container
 
 ## Screenshots
