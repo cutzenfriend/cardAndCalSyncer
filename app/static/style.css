@@ -451,12 +451,7 @@ details.tools .toolbody{padding:2px var(--pad) 14px}
   body{font-size:16px}
   h1{font-size:25px}
   .container{padding:16px 12px 48px}
-  .topbar{padding:8px 12px;gap:6px 10px}
-  .topbar nav{order:3;width:100%;gap:0;flex-wrap:nowrap;overflow-x:auto;
-    -webkit-overflow-scrolling:touch;scrollbar-width:none}
-  .topbar nav a{flex:none}
-  .topbar nav::-webkit-scrollbar{display:none}
-  .topbar nav a{font-size:14px;padding:6px 11px}
+  .topbar{gap:6px 10px}     /* the sections move to a tab bar; see further down */
   .bar-tools{margin-left:auto}
   input,select,textarea{font-size:16px}   /* no zoom-on-focus in Safari */
   .status{padding:14px}
@@ -516,3 +511,83 @@ details.tools .toolbody{padding:2px var(--pad) 14px}
 
 /* a unit suffix that must not compete with the number it follows */
 .card .v .unit{font-size:14px;font-weight:400;color:var(--muted);letter-spacing:0}
+
+/* ==========================================================================
+   On a phone, and installed on a Home Screen
+   The navigation moves off the top bar and becomes a tab bar within thumb
+   reach (designing-for-ios.md: "Top-level navigation is a tab bar"; important
+   controls sit mid-screen or lower). Everything keeps clear of the notch and
+   the home indicator.
+   ========================================================================== */
+:root{--tabbar:54px}
+html{background:var(--bg)}
+body{-webkit-tap-highlight-color:transparent}
+
+/* The tab icons are in the markup on every width; only the tab bar shows them. */
+.ti{display:none}
+
+/* Fill the window, not a guessed 100vh: Safari's toolbars change its height. */
+.authpage{min-height:100vh;min-height:100dvh}
+
+/* Landscape on a notched phone puts a bar down one side. */
+.topbar{padding-left:max(20px,env(safe-area-inset-left));
+        padding-right:max(20px,env(safe-area-inset-right))}
+.container{padding-left:max(20px,env(safe-area-inset-left));
+           padding-right:max(20px,env(safe-area-inset-right))}
+
+@media(max-width:680px){
+  /* The glass has to come off the top bar here: a backdrop-filter makes an
+     element the frame that its fixed children are positioned against, and the
+     tab bar below is one of them. On a phone the glass belongs to the floating
+     tab bar anyway, and the bar at the top is a plain opaque strip. */
+  .topbar{background:var(--bg);
+          -webkit-backdrop-filter:none;backdrop-filter:none;
+          padding-top:max(8px,env(safe-area-inset-top));
+          padding-left:max(12px,env(safe-area-inset-left));
+          padding-right:max(12px,env(safe-area-inset-right))}
+  .container{padding-left:max(12px,env(safe-area-inset-left));
+             padding-right:max(12px,env(safe-area-inset-right));
+             padding-bottom:calc(var(--tabbar) + env(safe-area-inset-bottom) + 28px)}
+
+  .topbar nav{
+    position:fixed;left:0;right:0;bottom:0;top:auto;z-index:40;
+    width:auto;gap:0;overflow:visible;
+    background:var(--glass);
+    -webkit-backdrop-filter:saturate(1.35) blur(26px);
+    backdrop-filter:saturate(1.35) blur(26px);
+    border-top:1px solid var(--line);
+    padding:5px max(4px,env(safe-area-inset-left))
+            calc(5px + env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-right));
+    -webkit-user-select:none;user-select:none;
+  }
+  .topbar nav a{
+    flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;
+    gap:2px;padding:3px 2px;border-radius:12px;font-size:clamp(10px,2.8vw,11px);
+    letter-spacing:-.01em;line-height:1.25;
+  }
+  .topbar nav a span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .topbar nav a .ti{display:block;width:24px;height:24px;flex:none}
+  /* The chosen tab is tinted and set in medium: never colour on its own. */
+  .topbar nav a:hover{background:transparent;color:var(--muted)}
+  .topbar nav a.active,.topbar nav a.active:hover{background:transparent;
+    color:var(--accent);font-weight:600}
+  .topbar nav a.active .ti{stroke-width:2}
+  .topbar nav a:active{background:var(--fill)}
+
+  /* Clear of the tab bar, not under it. */
+  .toast{bottom:calc(var(--tabbar) + env(safe-area-inset-bottom) + 16px)}
+  .overlay{padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+}
+
+/* When the bar runs out of room, the status keeps its word and drops the
+   detail — "Active" matters more than "next in 4 min". */
+@media(max-width:480px){
+  .badge .det{display:none}
+}
+
+/* Reduced transparency reaches the tab bar too — it is set further up for the
+   bars this file knew about before the tab bar existed. */
+@media(prefers-reduced-transparency:reduce) and (max-width:680px){
+  .topbar nav{background:var(--surface);
+    -webkit-backdrop-filter:none;backdrop-filter:none}
+}

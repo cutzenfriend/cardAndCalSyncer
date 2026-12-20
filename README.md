@@ -23,6 +23,7 @@ parses its output into a SQLite DB and shows everything in the browser.
   - **Google** (Google's CalDAV & CardDAV APIs, OAuth2)
   - **Microsoft / Outlook** and **any CalDAV/CardDAV server** (Nextcloud, Fastmail, mailbox.org, your own server …)
 - **Web UI** (port 8080): dashboard, activity (what/when/where/source→target), runs, live logs
+- **Installs on a phone.** Add it to the Home Screen and it opens without browser chrome, with its own icon and a tab bar within thumb reach. Light and dark follow the phone
 - **Fully configurable in the UI**: accounts, pairs, discovery, mappings, interval
 - **Login** with "stay signed in" and a guided first-time setup
 - **Alerts** via [Apprise](https://github.com/caronc/apprise) (email, ntfy, Telegram, Discord …):
@@ -166,6 +167,29 @@ the copy-paste.) The token is refreshed automatically afterwards — one-time st
 | **Runs** | every sync/discover with counts, status, rc and the full log |
 | **Logs** | live tail of `vdirsyncer.log` |
 | **Configuration** | accounts, sync pairs, discovery/mappings, interval, alerts, login |
+
+### On a phone
+
+The interface is one app, not a desktop page squeezed onto a phone. Below 680 px the five
+sections leave the top bar and become a tab bar at the bottom of the screen, tables stack
+into rows instead of scrolling sideways, controls grow to the 44 pt touch target, and
+everything keeps clear of the notch and the home indicator.
+
+To install it on an iPhone or iPad: open CaCs in Safari, tap **Share → Add to Home Screen**.
+It then launches like any other app, and signing in stays signed in — there is no address
+bar to sign in from again. Android and desktop Chrome offer the same through **Install app**.
+
+Two things to know:
+
+- **Add to Home Screen works over plain `http://` on your LAN.** No certificate needed.
+- **Offline behaviour needs `https://`.** The service worker that caches the interface and
+  shows "cannot reach the server" instead of a browser error only runs on a secure page, so
+  it stays switched off until CaCs is served over HTTPS — behind a reverse proxy, say.
+  Everything else works either way.
+
+The app icon is generated, not drawn by hand: `python3 tools/make-icons.py app/static/icons`
+re-renders every size from one script with no dependencies. Re-run it only if the mark or
+the accent colour changes; the PNGs it writes are committed.
 
 ## Notes & limitations
 

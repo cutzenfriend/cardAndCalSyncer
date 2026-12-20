@@ -1,27 +1,18 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="auto">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
+  {% include "_head.html" %}
   <title>{% block title %}{{ app_name }}{% endblock %}</title>
-  <script>
-    // Apply the saved appearance before first paint so the page never flashes.
-    try{ var t=localStorage.getItem('cacs-theme')||'auto';
-         document.documentElement.dataset.theme=t; }catch(e){}
-  </script>
-  <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="/">Ca<span>Cs</span></a>
     <nav aria-label="Sections">
-      <a href="/" class="{% block nav_dash %}{% endblock %}">Dashboard</a>
-      <a href="/activity" class="{% block nav_act %}{% endblock %}">Activity</a>
-      <a href="/runs" class="{% block nav_runs %}{% endblock %}">Runs</a>
-      <a href="/logs" class="{% block nav_logs %}{% endblock %}">Logs</a>
-      <a href="/config" class="{% block nav_cfg %}{% endblock %}">Configuration</a>
+      <a href="/" class="{% block nav_dash %}{% endblock %}"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.6" y="3.6" width="7" height="7" rx="1.7"/><rect x="13.4" y="3.6" width="7" height="7" rx="1.7"/><rect x="3.6" y="13.4" width="7" height="7" rx="1.7"/><rect x="13.4" y="13.4" width="7" height="7" rx="1.7"/></svg><span>Dashboard</span></a>
+      <a href="/activity" class="{% block nav_act %}{% endblock %}"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 6h.01M4.2 12h.01M4.2 18h.01" stroke-width="2.6"/><path d="M8.6 6H20M8.6 12H20M8.6 18h7.6"/></svg><span>Activity</span></a>
+      <a href="/runs" class="{% block nav_runs %}{% endblock %}"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.2V12l3.2 1.9"/></svg><span>Runs</span></a>
+      <a href="/logs" class="{% block nav_logs %}{% endblock %}"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.4 3.6h6.8l5 5V20a.6.6 0 0 1-.6.6H6.4a.6.6 0 0 1-.6-.6V4.2a.6.6 0 0 1 .6-.6Z"/><path d="M12.8 3.8V9h5.2"/><path d="M8.8 13.4h6.4M8.8 16.8h4.4"/></svg><span>Logs</span></a>
+      <a href="/config" class="{% block nav_cfg %}{% endblock %}"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 8.4h9.2M18.4 8.4h2M3.6 15.6h2.4M11.6 15.6h8.8"/><circle cx="15.6" cy="8.4" r="2.4"/><circle cx="8.8" cy="15.6" r="2.4"/></svg><span>Configuration</span></a>
     </nav>
     <div class="bar-tools">
       <span id="livebadge" class="badge badge-idle">Checking</span>
@@ -68,13 +59,16 @@
         const s = await api('/api/status');
         const b = document.getElementById('livebadge');
         const stop = document.getElementById('stopbtn');
+        const word=(w,detail)=>{ b.textContent=w;
+          if(detail){ const d=document.createElement('span');
+            d.className='det'; d.textContent=' · '+detail; b.appendChild(d); } };
         if(s.busy){
-          b.textContent='Running'+(s.busy_for!=null?' · '+relTime(s.busy_for):'');
+          word('Running', s.busy_for!=null ? relTime(s.busy_for) : '');
           b.className='badge badge-run'; stop.classList.remove('hidden');
         } else if(!s.sync_enabled){
-          b.textContent='Paused'; b.className='badge badge-off'; stop.classList.add('hidden');
+          word('Paused'); b.className='badge badge-off'; stop.classList.add('hidden');
         } else {
-          b.textContent='Active'+(s.next_run_in!=null?' · next in '+relTime(s.next_run_in):'');
+          word('Active', s.next_run_in!=null ? 'next in '+relTime(s.next_run_in) : '');
           b.className='badge badge-ok'; stop.classList.add('hidden');
         }
       }catch(e){ /* keep the last known state */ }

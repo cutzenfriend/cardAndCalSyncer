@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="CaCs">
+  <title>CaCs</title>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a76ec"/>
+      <stop offset="1" stop-color="#0744a0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#g)"/>
+  <!-- the brand's two letters, turned to face each other -->
+  <g fill="none" stroke="#fff" stroke-width="77">
+    <path d="M438.6 639 A176.5 176.5 0 1 1 438.6 385"/>
+    <path d="M585.4 639 A176.5 176.5 0 1 0 585.4 385"/>
+  </g>
+</svg>

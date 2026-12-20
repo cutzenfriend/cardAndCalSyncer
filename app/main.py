@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -17,8 +18,8 @@ import confgen
 import counts as counts_mod
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
-                               RedirectResponse, Response)
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
+                               PlainTextResponse, RedirectResponse, Response)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -42,6 +43,30 @@ DATA_DIR = os.environ.get("CACS_DATA", os.environ.get("CALSYNC_DATA", "/data"))
 DB_PATH = os.path.join(DATA_DIR, "cacs.db")
 CONFIG_PATH = os.path.join(DATA_DIR, "cacs.json")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(APP_DIR, "static")
+
+
+def _asset_version() -> str:
+    """A short tag that changes whenever the interface's own files change.
+
+    It hangs off every stylesheet and icon URL and names the service worker's
+    cache, so a new image serves new assets instead of whatever the phone kept
+    from the last one — and nobody has to remember to bump a number.
+    """
+    h = hashlib.sha256()
+    for root, _, names in sorted(os.walk(STATIC_DIR)):
+        for n in sorted(names):
+            path = os.path.join(root, n)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            rel = os.path.relpath(path, STATIC_DIR)
+            h.update(f"{rel}:{st.st_size}:{int(st.st_mtime)}|".encode())
+    return h.hexdigest()[:10]
+
+
+ASSET_V = _asset_version()
 
 os.makedirs(DATA_DIR, exist_ok=True)
 # Google returns the full granted scope on refresh; relax oauthlib's scope check
@@ -53,6 +78,7 @@ auth = Auth(store)
 runner = Runner(db, store)
 templates = Jinja2Templates(directory=os.path.join(APP_DIR, "templates"))
 templates.env.globals["app_name"] = APP_NAME
+templates.env.globals["asset_v"] = ASSET_V
 
 _bg_tasks: set[asyncio.Task] = set()
 
@@ -146,7 +172,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title=APP_NAME, lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=os.path.join(APP_DIR, "static")), name="static")
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 # --- Auth guards -----------------------------------------------------------
@@ -836,6 +862,28 @@ def api_vacuum(_: str = Depends(require_api)):
     runner.prune()
     freed = db.vacuum(min_free_ratio=0.0)
     return {"ok": True, "freed_bytes": freed, "db_bytes": db.size()["bytes"]}
+
+
+# --- Installed-app plumbing ------------------------------------------------
+# The manifest is fetched without the session cookie, and the worker only
+# controls what sits under its own path — so both stay public and at the root.
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def manifest():
+    return FileResponse(os.path.join(STATIC_DIR, "manifest.webmanifest"),
+                        media_type="application/manifest+json")
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    return FileResponse(os.path.join(STATIC_DIR, "sw.js"),
+                        media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse(os.path.join(STATIC_DIR, "icons", "icon-32.png"),
+                        media_type="image/png")
 
 
 @app.get("/health")

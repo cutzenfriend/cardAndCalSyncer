@@ -1,12 +1,8 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="auto">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
+  {% include "_head.html" %}
   <title>{{ app_name }} · Sign in</title>
-  <script>try{document.documentElement.dataset.theme=localStorage.getItem('cacs-theme')||'auto';}catch(e){}</script>
-  <link rel="stylesheet" href="/static/style.css">
 </head>
 <body class="authpage">
   <div class="authcard">
@@ -21,6 +17,13 @@
     </form>
   </div>
   <script>
+  // Installed on a Home Screen there is no address bar to sign back in from,
+  // and being thrown out every time the app is closed is the quickest way to
+  // make it feel broken. So staying signed in is the default there.
+  if(matchMedia('(display-mode: standalone)').matches || navigator.standalone){
+    document.getElementById('r').checked = true;
+  }
+
   async function submitForm(e){
     e.preventDefault();
     const btn=document.querySelector('button[type=submit]'); btn.disabled=true;

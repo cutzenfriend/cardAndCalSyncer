@@ -1,0 +1,33 @@
+{#- Everything every page's <head> needs. One copy, so the sign-in page and the
+    app itself can never drift apart on icons, appearance or the manifest. -#}
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
+
+{# Installed on a Home Screen, it runs without browser chrome. iOS takes the
+   touch icon below; it ignores the manifest's icons. #}
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="{{ app_name }}">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/icons/icon-192.png" sizes="192x192" type="image/png">
+
+<script>
+  // Apply the saved appearance before first paint so the page never flashes.
+  try{ document.documentElement.dataset.theme =
+         localStorage.getItem('cacs-theme') || 'auto'; }catch(e){}
+</script>
+<link rel="stylesheet" href="/static/style.css?v={{ asset_v }}">
+<script>
+  // A service worker needs a secure page. Over plain http on a LAN there is
+  // none, and the app simply runs without one.
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    addEventListener('load', () => navigator.serviceWorker
+      .register('/sw.js?v={{ asset_v }}').catch(() => {}));
+  }
+</script>
