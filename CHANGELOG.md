@@ -1,0 +1,55 @@
+# Changelog
+
+What changed in each release, and why it matters. Dates are the day the release
+was published. While CaCs is in beta the patch number moves for everything;
+nothing here promises a stable interface yet.
+
+## v0.1.1-beta — 2026-12-20
+
+### Added
+
+- **Installs on a phone.** Added to a Home Screen, CaCs opens without browser
+  chrome under its own icon. Below 680 px the five sections leave the top bar
+  and become a tab bar at the bottom of the screen, within thumb reach; tables
+  stack into rows instead of scrolling sideways; everything keeps clear of the
+  notch and the home indicator. Staying signed in is the default once
+  installed, because there is no address bar to sign in from again. Adding it
+  to a Home Screen needs no certificate and works over plain `http://` on a
+  LAN. A service worker caches the interface and answers an unreachable server
+  in the app's own voice rather than the browser's error — browsers only allow
+  one on a secure page, so it stays switched off until CaCs is served over
+  HTTPS.
+- **Housekeeping that runs itself.** The rolling vdirsyncer log rotates at a
+  size you set, run history is capped, and the SQLite database is compacted so
+  deleted history is handed back to the disk instead of sitting in the file.
+  Under *Configuration → Housekeeping*, with a *Clean up* button for right now.
+
+### Changed
+
+- **Rejected credentials are no longer retried into a throttle.** When a server
+  turns a mapping away with a 401 or 403, that mapping is held back — 15 min,
+  then 1 h, then 6 h, then parked — instead of knocking on every interval. This
+  matters most on iCloud: changing your Apple ID password revokes every
+  app-specific password, and an hour of failed sign-ins gets the account
+  throttled, after which iCloud refuses even a *corrected* password for a
+  while. The dashboard says which mapping is held back and why, and anything
+  you start by hand ignores the hold, so a fixed password can be tested at
+  once.
+
+### Fixed
+
+- A failed collection discovery left nothing in the run log but "please run
+  vdirsyncer discover". The 401 that actually caused it was dropped. The
+  discovery output is kept now.
+- A pair whose mappings were all being held back reported a successful sync,
+  though nothing had run. It now reports that it was skipped.
+- The debug retry that follows a failure was itself another sign-in attempt. It
+  is skipped when the cause is already known to be a rejected credential.
+
+## v0.1.0-beta — 2026-12-04
+
+First public beta: bidirectional calendar and contact sync between iCloud,
+Google, Microsoft and any CalDAV/CardDAV server, in one container with a web
+interface. See the
+[release notes](https://github.com/cutzenfriend/cardAndCalSyncer/releases/tag/v0.1.0-beta)
+for what it covers.

@@ -44,6 +44,8 @@ parses its output into a SQLite DB and shows everything in the browser.
   anything you start by hand ignores the hold, so a fixed password can be tested at once
 - **Healthcheck**, logs in `docker logs` and a file, bind mounts, non-root container
 
+Every release and what changed in it: [CHANGELOG.md](CHANGELOG.md).
+
 ## Screenshots
 
 **Dashboard** — the last run, what has changed so far, and the real item count on both
