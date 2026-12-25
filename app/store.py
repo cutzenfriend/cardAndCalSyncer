@@ -148,9 +148,16 @@ class ConfigStore:
         UUID), not our mapping short. We map it back to the short via the pair's
         collections so the status/cache lookups (keyed by short) and the stored
         display label line up.
+
+        A storage is keyed by account+service, so several pairs can legitimately
+        share one storage (e.g. every per-person calendar pair ends at the same
+        CalDAV/CardDAV account). Prefer the pair that actually maps this
+        collection, falling back to the first storage match only when no pair
+        knows the collection.
         """
         cfg = self.get()
         accs = cfg["accounts"]
+        fallback: dict[str, Any] | None = None
         for pid, p in cfg["pairs"].items():
             sa, sb = self.pair_storages(p)
             if dest_storage == sa:
@@ -168,8 +175,9 @@ class ConfigStore:
                         break
                 if short is None and collection in labels:
                     short = collection           # already a short
+            matched = short is not None
             short = short or collection
-            return {
+            info = {
                 "pair": p.get("name") or pid,
                 "pair_id": pid,
                 "collection_short": short,
@@ -179,4 +187,8 @@ class ConfigStore:
                 "src_name": accs.get(src, {}).get("name", src),
                 "src_kind": accs.get(src, {}).get("kind", "caldav"),
             }
-        return None
+            if matched:
+                return info
+            if fallback is None:
+                fallback = info
+        return fallback
