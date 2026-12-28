@@ -129,6 +129,12 @@ def parse_sync_output(lines: list[str]) -> ParsedRun:
                 # server -> a skip, not a created/updated item or a run failure.
                 if run.activities and run.activities[-1] is pending:
                     run.activities.pop()
+                # A connection or authentication failure immediately after an
+                # attempted write is not a harmless per-item rejection.
+                if not re.match(r"(?:404|412)\b|(?:Not Found|Precondition Failed)\b", reason, re.I):
+                    run.errors.append(reason)
+                    pending = None
+                    continue
                 run.skipped.append(Skip(action=pending.action, ident=pending.ident,
                                         dest_storage=pending.dest_storage,
                                         collection=pending.collection, reason=reason))
@@ -139,9 +145,12 @@ def parse_sync_output(lines: list[str]) -> ParsedRun:
             continue
         lvl = classify_line(line)
         if lvl:
-            pending = None
             if _VDEBUG_HINT.search(lvl[1]):
-                continue   # ignore the "use -vdebug" hint that follows errors
+                continue
+            if lvl[0] == "error" and pending is not None:
+                # vdirsyncer emits the action *before* attempting the write.
+                run.activities.pop()
+            pending = None   # ignore the "use -vdebug" hint that follows errors
             (run.errors if lvl[0] == "error" else run.warnings).append(lvl[1])
     return run
 
