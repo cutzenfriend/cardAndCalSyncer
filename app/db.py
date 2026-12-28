@@ -96,6 +96,13 @@ class Database:
                 cur.close()
 
     # --- Runs --------------------------------------------------------------
+    def close_interrupted_runs(self, now: str) -> None:
+        """Single runner startup: never resume remote writes implicitly."""
+        with self._cursor() as cur:
+            cur.execute("UPDATE runs SET status='incomplete', finished_at=?, rc=-1, "
+                        "log=log || ? WHERE status='running' AND kind IN ('repair','sync')",
+                        (now, "Interrupted before completion. Check remote state before retrying."))
+
     def start_run(self, kind: str, pair: str | None, trigger: str, started_at: str,
                   collection: str | None = None) -> int:
         with self._cursor() as cur:

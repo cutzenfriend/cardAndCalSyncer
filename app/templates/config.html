@@ -676,7 +676,8 @@ function fixDialog(pid){
     <div class="note warn">Rewrites items whose UID is longer than the limit to a short one — for
       example the 64-character Outlook UIDs that iCloud rejects with "Not Found". The item keeps
       its content but gets a new identity on the side you choose. Run it on the side that holds
-      them, usually the source, then sync.</div>
+      them, usually the source, then sync only after all issues are resolved.</div>
+    <div class="hint">Each click checks up to 10,000 items. After a restart, select the same settings, preview again and confirm to resume.</div>
     <div class="grid2" style="margin-top:12px">
       <label>Side<select id="fix-side">
         <option value="a">A — ${esc(accName(p.a))}</option>
@@ -689,32 +690,71 @@ function fixDialog(pid){
       <button class="btn danger filled" id="fix-confirm" disabled>Rewrite UIDs</button>
       <button class="btn" id="fix-cancel">Cancel</button>
     </div>
-    <p id="fix-msg" class="hint"></p></div>`;
+    <p id="fix-msg" class="hint" role="status"></p>
+    <strong>Recent repairs for this pair</strong>
+    <div class="hint" id="fix-history" style="white-space:pre-line;overflow-wrap:anywhere"></div></div>`;
   document.body.appendChild(dlg);
-  dlg.addEventListener('keydown', e=>{ if(e.key==='Escape') dlg.remove(); });
-  const body=()=>({pair:pid, side:dlg.querySelector('#fix-side').value,
-    collection:dlg.querySelector('#fix-coll').value, threshold:parseInt(dlg.querySelector('#fix-th').value)||50});
-  const msg=dlg.querySelector('#fix-msg'), confirmBtn=dlg.querySelector('#fix-confirm');
-  ['#fix-side','#fix-coll','#fix-th'].forEach(s=>{ const el=dlg.querySelector(s);
-    if(el) el.onchange=()=>{ confirmBtn.disabled=true; msg.textContent='Preview again after changing this.'; }; });
-  dlg.querySelector('#fix-cancel').onclick=()=>dlg.remove();
-  dlg.querySelector('#fix-preview').onclick=async()=>{
-    msg.textContent='Checking — this reads every item and can take a while.'; confirmBtn.disabled=true;
+  const get=id=>dlg.querySelector('#fix-'+id);
+  const side=get('side'), coll=get('coll'), threshold=get('th');
+  const preview=get('preview'), write=get('confirm'), cancel=get('cancel'), msg=get('msg');
+  let historyVersion=0;
+  async function loadHistory(){
+    const version=++historyVersion;
     try{
-      const r=await api('/api/repair/preview',{method:'POST',body:JSON.stringify(body())});
-      let t=r.count+' item'+(r.count===1?'':'s')+' on '+r.account+' have UIDs longer than '+r.threshold+' characters.';
-      if(r.samples&&r.samples.length) t+=' For example: '+r.samples.slice(0,5).join(', ');
-      if(r.errors&&r.errors.length) t+=' Issues: '+r.errors.slice(0,3).join('; ');
-      msg.textContent=t; confirmBtn.disabled = r.count===0;
+      const rows=await api('/api/repair-history/'+encodeURIComponent(pid));
+      if(version!==historyVersion) return;
+      get('history').textContent=rows.slice(0,5).map(row=>
+        `${row.collection} · ${row.status} · ${row.updated_at}`
+      ).join('\n') || 'No repairs yet.';
+    }catch(e){ if(version===historyVersion) get('history').textContent='Repair history unavailable.'; }
+  }
+  loadHistory();
+  let busy=false, token=null, found=false, canWrite=false, repairing=false, previewing=false;
+  function controls(){
+    for(const el of [side,coll,threshold,cancel]) el.disabled=busy;
+    preview.disabled=busy;
+    write.disabled=busy || !canWrite;
+    preview.textContent=previewing ? 'Continue preview' : 'Preview';
+    write.textContent=repairing ? 'Continue repair' : 'Rewrite UIDs';
+  }
+  function reset(){
+    token=null; found=canWrite=repairing=previewing=false;
+    msg.textContent='Preview again after changing this.';
+    controls();
+  }
+  for(const el of [side,coll,threshold]) el.oninput=el.onchange=reset;
+  dlg.addEventListener('keydown', e=>{ if(e.key==='Escape' && !busy) dlg.remove(); });
+  cancel.onclick=()=>dlg.remove();
+  async function run(execute){
+    if(busy || (execute && !canWrite)) return;
+    const body={pair:pid, side:side.value, collection:coll.value, threshold:parseInt(threshold.value)||50};
+    if(execute){
+      if(!confirm((repairing?'Continue rewriting':'Rewrite')+' UIDs on '+accName(body.side==='a'?p.a:p.b)+'?')) return;
+      repairing=true;
+    }else if(!previewing) reset();
+    if(token!=null) body.continuation=token;
+    busy=true; controls();
+    msg.textContent=execute?'Rewriting…':'Checking…';
+    try{
+      const r=await api(execute?'/api/repair':'/api/repair/preview',{method:'POST',body:JSON.stringify(body)});
+      token=r.complete ? null : r.continuation;
+      found=found || r.count>0 || r.pending>0;
+      previewing=!execute && !r.complete;
+      repairing=execute && !r.complete;
+      canWrite=execute ? repairing : r.complete && found;
+      let t=(execute?'Repair':'Preview')+(r.complete?' complete. ':' incomplete. ');
+      t+=`Checked: ${r.processed} · Long UIDs: ${r.count} · Repaired: ${r.fixed} · Pending: ${r.pending} · Conflicts: ${r.conflicts} · Errors: ${r.errors.length}.`;
+      if(r.samples?.length) t+=' Examples: '+r.samples.slice(0,5).join(', ')+'.';
+      if(r.errors.length) t+=' Issues: '+r.errors.slice(0,3).join('; ');
+      if(r.notes?.length) t+=' '+(Array.isArray(r.notes)?r.notes.join(' '):r.notes);
+      if(!r.complete) t+=execute?' Continue repair to resume.':' Preview again to continue.';
+      if(r.pending || r.conflicts || r.errors.length) t+=' Resolve outstanding issues before syncing.';
+      msg.textContent=t;
     }catch(e){ msg.textContent=e.message; }
-  };
-  confirmBtn.onclick=async()=>{
-    if(!confirm('Rewrite these UIDs on '+accName(body().side==='a'?p.a:p.b)+'? Then run a sync.'))return;
-    msg.textContent='Rewriting…';
-    try{ const r=await api('/api/repair',{method:'POST',body:JSON.stringify(body())});
-      toast('Rewrote '+r.fixed+' UID'+(r.fixed===1?'':'s')+' — now run a sync'); dlg.remove();
-    }catch(e){ msg.textContent=e.message; }
-  };
+    finally{ busy=false; controls(); if(execute) loadHistory(); }
+  }
+  preview.onclick=()=>run(false);
+  write.onclick=()=>run(true);
 }
 
 async function delPair(pid){

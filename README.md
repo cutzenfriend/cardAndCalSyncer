@@ -215,7 +215,13 @@ the accent colour changes; the PNGs it writes are committed.
   with very long UIDs (e.g. 64-char Outlook/Exchange GlobalObjectIds), and
   vdirsyncer aborts the collection on the first failure. Use **Configuration →
   pair → Fix UIDs…** on the side that holds them (preview shows the count) to
-  rewrite those to short, safe UIDs, then sync. Reliable for CalDAV, best-effort for Google.
+  rewrite those to short UIDs. Continue each unfinished block explicitly (up to
+  10,000 items per block). After a restart, select the same pair, side, calendar
+  and threshold, preview again, then resume. The repair journal tracks writes
+  across restarts. An unverified write or conflict pauses sync, diagnosis and
+  Clear for that mapping. Check the original and the replacement manually if a
+  conflict is reported; retrying does not force deletion. Providers must supply
+  strong ETags and preserve the replacement content for automatic completion.
 - **No date filter during sync:** vdirsyncer syncs whole collections, so an
   ongoing "ignore events older than X months" is **not possible**. The only
   date-based control is the one-time "newer than N months" option in the Clear tool.

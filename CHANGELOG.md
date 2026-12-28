@@ -11,6 +11,9 @@ nothing here promises a stable interface yet.
 - Stop cancels the active mapping, not the scheduler. Cancelled runs have an
   end time and do not clear a previous failure. Other mappings keep running;
   the stopped mapping waits until its next scheduled interval.
+- Fix UIDs tracks repairs across interruptions, checks the replacement before
+  removing the original, and reports unfinished scans. Resume explicitly;
+  mappings with unresolved writes are held back from sync, diagnosis and Clear.
 
 ## v0.1.1-beta — 2026-12-20
 

@@ -25,6 +25,7 @@ from fastapi.templating import Jinja2Templates
 
 from auth import COOKIE_NAME, REMEMBER_AGE, Auth
 from db import Database
+import repair_journal
 import runner as runner_mod
 from runner import ROLLING_LOG, Runner
 from store import ConfigStore
@@ -678,6 +679,13 @@ async def api_clear(request: Request, _: str = Depends(require_api)):
 
 
 # --- API: fix over-long UIDs (rewrites items) ------------------------------
+@app.get("/api/repair-history/{pair}")
+def api_repair_history(pair: str, _: str = Depends(require_api)):
+    if pair not in store.get()["pairs"]:
+        raise HTTPException(400, "Unknown pair")
+    return repair_journal.history(db.path, pair)
+
+
 async def _do_fix(request: Request, execute: bool) -> dict[str, Any]:
     body = await request.json()
     pair, side = body.get("pair"), body.get("side")
@@ -689,7 +697,11 @@ async def _do_fix(request: Request, execute: bool) -> dict[str, Any]:
         raise HTTPException(400, "Invalid side")
     _require_idle()
     try:
-        return await runner.fix_uids(pair, side, collection, threshold, execute=execute)
+        continuation = body.get("continuation")
+        if continuation is not None and not isinstance(continuation, str):
+            raise ValueError("Invalid continuation")
+        return await runner.fix_uids(pair, side, collection, threshold, execute=execute,
+                                     continuation=continuation)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     except Exception as exc:
@@ -763,6 +775,8 @@ async def api_sync(request: Request, _: str = Depends(require_api)):
     if pair:
         if pair not in store.get()["pairs"]:
             raise HTTPException(400, "Unknown pair")
+        if collection and repair_journal.blocked(db.path, pair, collection):
+            raise HTTPException(409, "Resume the unfinished UID repair before syncing")
         _spawn(runner.run_sync(pair=pair, collection=collection, trigger="manual"))
     else:
         _spawn(runner.run_sync_all(trigger="manual"))

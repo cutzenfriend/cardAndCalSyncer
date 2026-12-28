@@ -17,6 +17,7 @@ import counts as counts_mod
 import diagnose as diag_mod
 import enrich
 import fixuids
+import repair_journal
 import parser
 from db import Database
 from store import ConfigStore, vpair_name
@@ -195,6 +196,8 @@ def _first_failure_block(lines: list[str]) -> tuple[str, str]:
 
 class Runner:
     def __init__(self, db: Database, store: ConfigStore):
+        repair_journal.init(db.path)
+        db.close_interrupted_runs(_now())
         self.db = db
         self.store = store
         self._lock = asyncio.Lock()
@@ -453,6 +456,12 @@ class Runner:
     async def _run_sync_inner(self, pair: str | None, collection: str | None,
                               trigger: str) -> dict[str, Any]:
         vpair = vpair_name(pair, collection)
+        if repair_journal.blocked(self.db.path, pair, collection):
+            reason = f"{vpair}: unfinished UID repair; resume it before syncing"
+            log.warning(reason)
+            return {"run_id": None, "status": "skipped", "rc": 0,
+                    "counts": {"create": 0, "update": 0, "delete": 0},
+                    "errors": [], "warnings": [reason]}
         # A mapping whose credentials were rejected is held back on the schedule
         # only. Anything a person starts goes through, because that is how they
         # test a password they have just corrected.
@@ -698,6 +707,8 @@ class Runner:
                 cfg = self.store.get()
                 if pair not in cfg["pairs"]:
                     return {"status": "failed", "reason": "unknown pair", "detail": ""}
+                if repair_journal.blocked(self.db.path, pair, collection):
+                    return {"status": "failed", "reason": "Unfinished UID repair", "detail": ""}
                 run_id = self.db.start_run("diagnose", pair, "manual", _now(),
                                            collection=collection)
                 svc = cfg["pairs"][pair].get("service", "calendar")
@@ -787,6 +798,8 @@ class Runner:
             run_id = None
             try:
                 if execute:
+                    if repair_journal.blocked(self.db.path, pair, collection):
+                        raise ValueError("Resolve the unfinished UID repair before clearing")
                     run_id = self.db.start_run("clear", pair, "manual", _now())
                 res = await asyncio.wait_for(
                     clear_mod.run_clear(self.store, pair, side, months, execute, collection),
@@ -840,7 +853,7 @@ class Runner:
 
     # --- fix long UIDs (rewrites items) ------------------------------------
     async def fix_uids(self, pair: str, side: str, collection: str | None,
-                       threshold: int, execute: bool) -> dict[str, Any]:
+                       threshold: int, execute: bool, continuation: str | None = None) -> dict[str, Any]:
         async with self._lock:
             self.busy = True
             self.busy_since = time.time()
@@ -851,18 +864,30 @@ class Runner:
                     run_id = self.db.start_run("repair", pair, "manual", _now(),
                                                collection=collection)
                 res = await asyncio.wait_for(
-                    fixuids.run_fix(self.store, pair, side, collection, threshold, execute),
+                    fixuids.run_fix(self.store, pair, side, collection, threshold, execute,
+                                    db_path=self.db.path, continuation=continuation),
                     timeout=900)
                 if run_id is not None:
+                    status = ("failed" if res["errors"] or res["conflicts"] else
+                              "incomplete" if res["pending"] or not res["complete"] else "success")
                     self.db.finish_run(
-                        run_id, status="failed" if res["errors"] else "success",
-                        finished_at=_now(), rc=0, n_create=0, n_update=res["fixed"],
+                        run_id, status=status,
+                        finished_at=_now(), rc=-1 if status == "failed" else 0,
+                        n_create=0, n_update=res["fixed"],
                         n_delete=0, n_errors=len(res["errors"]),
                         log=(f"Rewrote {res['fixed']} over-long UID(s) on "
                              f"{res['account']} (>{res['threshold']} chars).\n"
+                             f"Checked: {res['processed']}; pending: {res['pending']}; "
+                             f"conflicts: {res['conflicts']}. Status: {status}.\n"
                              + "\n".join(res["errors"])))
                     res["run_id"] = run_id
                 return res
+            except asyncio.CancelledError:
+                if run_id is not None:
+                    self.db.finish_run(run_id, status="cancelled", finished_at=_now(), rc=-1,
+                                       n_create=0, n_update=0, n_delete=0, n_errors=0,
+                                       log="UID repair stopped. Check repair history before resuming.")
+                raise
             except Exception as exc:
                 if run_id is not None:
                     self.db.finish_run(run_id, status="failed", finished_at=_now(), rc=-1,
