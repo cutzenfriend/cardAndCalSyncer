@@ -22,6 +22,8 @@
     {% if status.last_run %}
       {% if status.last_run.status == 'success' %}
         <div class="state ok">Last run succeeded</div>
+      {% elif status.last_run.status == 'success_retry' %}
+        <div class="state ok">Last run succeeded after retry</div>
       {% elif status.last_run.status == 'failed' %}
         <div class="state bad">Last run failed</div>
       {% elif status.last_run.status == 'cancelled' %}
@@ -84,7 +86,7 @@
         <td class="tight" data-label="Run">#{{ r.id }}</td>
         <td class="tight ts" data-label="Started">{{ r.started_at }}</td>
         <td data-label="Trigger">{{ r.trigger }}</td>
-        <td data-label="Result"><span class="pill {{ r.status }}">{{ r.status }}</span></td>
+        <td data-label="Result"><span class="pill {{ r.status }}">{{ 'success after retry' if r.status == 'success_retry' else r.status }}</span></td>
         <td class="num tight" data-label="Created / updated / deleted">{{ r.n_create }} / {{ r.n_update }} / {{ r.n_delete }}</td>
         <td class="num" data-label="Errors">{{ r.n_errors }}</td>
       </tr>

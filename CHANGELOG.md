@@ -6,7 +6,16 @@ nothing here promises a stable interface yet.
 
 ## Unreleased
 
+### Added
+
+- Per-mapping incident reminders, configurable in hours (default: six), with
+  a separate recovery notice and failure count. State survives restarts.
+
 ### Fixed
+
+- Evaluate the DEBUG sync as a real second attempt. Report successful retries,
+  combine activities and avoid duplicate failure alerts. Do not treat network
+  failures immediately after an item operation as harmless skips.
 
 - Stop cancels the active mapping, not the scheduler. Cancelled runs have an
   end time and do not clear a previous failure. Other mappings keep running;

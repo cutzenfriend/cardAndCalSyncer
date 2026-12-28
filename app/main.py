@@ -26,6 +26,7 @@ from fastapi.templating import Jinja2Templates
 from auth import COOKIE_NAME, REMEMBER_AGE, Auth
 from db import Database
 import repair_journal
+import incidents
 import runner as runner_mod
 from runner import ROLLING_LOG, Runner
 from store import ConfigStore
@@ -124,6 +125,16 @@ def _housekeeping() -> None:
         log.exception("Housekeeping failed")
 
 
+async def _reminder_scheduler() -> None:
+    # Independent of the sync schedule: a parked mapping still needs reminders.
+    while True:
+        try:
+            incidents.remind(db.path, store.get())
+        except Exception as exc:
+            log.error("Could not check sync reminders (%s)", type(exc).__name__)
+        await asyncio.sleep(60)
+
+
 async def _counts_scheduler() -> None:
     """Run one item-count check per day, at the configured local hour.
 
@@ -165,15 +176,17 @@ async def lifespan(app: FastAPI):
     _bg_tasks.add(task)
     _housekeeping()                       # one pass on boot, then daily
     ctask = asyncio.create_task(_counts_scheduler())
-    _bg_tasks.add(ctask)
+    reminders = asyncio.create_task(_reminder_scheduler())
+    _bg_tasks.update((ctask, reminders))
     log.info("%s started – data dir: %s", APP_NAME, DATA_DIR)
     try:
         yield
     finally:
         task.cancel()
         ctask.cancel()
-        await asyncio.gather(task, ctask, return_exceptions=True)
-        _bg_tasks.difference_update((task, ctask))
+        reminders.cancel()
+        await asyncio.gather(task, ctask, reminders, return_exceptions=True)
+        _bg_tasks.difference_update((task, ctask, reminders))
 
 
 app = FastAPI(title=APP_NAME, lifespan=lifespan)
@@ -526,6 +539,13 @@ async def api_save_config(request: Request, _: str = Depends(require_api)):
     body = await request.json()
     allowed = {k: body[k] for k in ("interval_seconds", "sync_enabled", "base_url", "alerts", "counts",
                                       "housekeeping") if k in body}
+    if "alerts" in allowed:
+        settings = allowed["alerts"]
+        if not isinstance(settings, dict):
+            raise HTTPException(400, "Invalid notification settings")
+        hours = settings.get("reminder_hours", 6)
+        if type(hours) is not int or not 1 <= hours <= 8760:
+            raise HTTPException(400, "Reminder interval must be 1–8760 whole hours")
     cfg = store.save(allowed)
     return {"ok": True, "ready": _ready_to_sync(cfg)}
 

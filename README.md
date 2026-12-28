@@ -27,7 +27,13 @@ parses its output into a SQLite DB and shows everything in the browser.
 - **Fully configurable in the UI**: accounts, pairs, discovery, mappings, interval
 - **Login** with "stay signed in" and a guided first-time setup
 - **Alerts** via [Apprise](https://github.com/caronc/apprise) (email, ntfy, Telegram, Discord …):
-  on failure, on recovery, and on **item-count drift** between the two sides
+  each mapping reports its first failure and changes of cause immediately. Open
+  incidents survive restarts. Reminders repeat every six hours by default (set
+  the interval in Configuration), even for parked mappings. Only a confirmed
+  success on that mapping clears the incident. **Item-count drift** is separate.
+- **Automatic retry:** a transient or unknown sync failure gets one DEBUG sync
+  attempt. This is a real sync, not a read-only probe. Runs show both attempts,
+  combine reported changes and notify only on the final outcome.
 - **Item counts** (Dashboard → *Count now*): lists both sides of every mapping and shows the real stock
   (e.g. `iCloud 412 vs Google 412 — in sync`, or `Δ +3`) plus totals per platform; written to the run log too.
   Runs **once a day on its own** (hour configurable) and **alerts** when the two sides of a mapping

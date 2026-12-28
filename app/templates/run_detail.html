@@ -4,7 +4,7 @@
 {% block content %}
 <a class="back" href="/runs">‹ Runs</a>
 <div class="pagehead">
-  <h1>Run #{{ run.id }} <span class="pill {{ run.status }}">{{ run.status }}</span></h1>
+  <h1>Run #{{ run.id }} <span class="pill {{ run.status }}">{{ 'success after retry' if run.status == 'success_retry' else run.status }}</span></h1>
 </div>
 <div class="meta">
   <span>Kind <b>{{ run.kind }}</b></span>

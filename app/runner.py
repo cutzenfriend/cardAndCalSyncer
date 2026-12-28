@@ -17,6 +17,8 @@ import counts as counts_mod
 import diagnose as diag_mod
 import enrich
 import fixuids
+import incidents
+import sync_attempts
 import repair_journal
 import parser
 from db import Database
@@ -143,23 +145,6 @@ def _now() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-_REDACT = [
-    re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]+"),
-    re.compile(r"(?i)(authorization\s*:\s*)\S+"),
-    re.compile(r'(?i)("?(?:access_token|refresh_token|client_secret|client_id|password)"?\s*[:=]\s*)"?[^"&,\s]+'),
-    re.compile(r"(?i)([?&](?:access_token|refresh_token|code|client_secret|client_id)=)[^&\s]+"),
-]
-
-
-def _redact(line: str) -> str:
-    """Strip secrets (bearer tokens, OAuth fields) before logging/showing."""
-    line = _REDACT[0].sub("Bearer «redacted»", line)
-    line = _REDACT[1].sub(r"\1«redacted»", line)
-    line = _REDACT[2].sub(r"\1«redacted»", line)
-    line = _REDACT[3].sub(r"\1«redacted»", line)
-    return line
-
-
 _HTTP_REASON = re.compile(r"^\s*(\d{3})\b,?\s*(?:message=['\"]([^'\"]*)['\"])?")
 
 
@@ -196,6 +181,7 @@ def _first_failure_block(lines: list[str]) -> tuple[str, str]:
 
 class Runner:
     def __init__(self, db: Database, store: ConfigStore):
+        incidents.init(db.path)
         repair_journal.init(db.path)
         db.close_interrupted_runs(_now())
         self.db = db
@@ -235,11 +221,11 @@ class Runner:
         Returns a note for the run log, so the reason for a long pause is
         visible where someone looking at a failed run will actually find it.
         """
-        if status == "success" or not rejected:
+        if status in ("success", "success_retry") or not rejected:
             # Any run that gets through means the credentials work again. A
             # failure for some other reason is not evidence either way, so the
             # block is only lifted on an actual success.
-            if status == "success" and self.db.clear_auth_block(vpair):
+            if status in ("success", "success_retry") and self.db.clear_auth_block(vpair):
                 log.info("%s: credentials accepted again — resuming the schedule", vpair)
             return ""
         delay = None
@@ -282,7 +268,7 @@ class Runner:
         hk = housekeeping(self.store.get())
         rotate_log(ROLLING_LOG, hk["log_max_mb"], hk["log_keep"])
         with open(ROLLING_LOG, "a", encoding="utf-8") as rl:
-            rl.write(f"\n===== run #{run_id} :: {' '.join(cmd[3:])} :: {_now()} =====\n")
+            rl.write(f"\n===== run #{run_id} :: {sync_attempts.sanitize(' '.join(cmd[3:]), secret_env)} :: {_now()} =====\n")
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdin=asyncio.subprocess.DEVNULL,
@@ -293,9 +279,9 @@ class Runner:
 
             def _emit(raw: bytes) -> None:
                 text = raw.decode("utf-8", "replace").rstrip("\r\n")
-                if len(text) > LINE_CAP:           # e.g. an inline base64 PHOTO/ATTACH
-                    text = text[:LINE_CAP] + " …[truncated]"
-                line = _redact(text)
+                line = sync_attempts.sanitize(text, secret_env)
+                if len(line) > LINE_CAP:
+                    line = line[:LINE_CAP] + " …[truncated]"
                 lines.append(line)
                 rl.write(f"{_now()} {line}\n")
 
@@ -426,6 +412,7 @@ class Runner:
                 errors: list[str] = []
                 warnings: list[str] = []
                 failed = False
+                retried = False
                 cancelled = False
                 skipped = 0
                 last_id = None
@@ -437,6 +424,7 @@ class Runner:
                     errors += r.get("errors", [])
                     warnings += r.get("warnings", [])
                     failed = failed or r.get("status") == "failed"
+                    retried |= r.get("status") == "success_retry"
                     cancelled |= r.get("status") == "cancelled"
                     skipped += r.get("status") == "skipped"
                 # Nothing ran: every mapping is being held back. Saying "success"
@@ -444,7 +432,7 @@ class Runner:
                 status = ("failed" if failed
                           else "cancelled" if cancelled
                           else "skipped" if skipped == len(shorts)
-                          else "success")
+                          else "success_retry" if retried else "success")
                 return {"run_id": last_id, "status": status,
                         "rc": -1 if failed else 0, "counts": agg,
                         "errors": errors, "warnings": warnings}
@@ -476,7 +464,6 @@ class Runner:
                         "errors": [], "warnings": []}
 
         cfg = self.store.get()
-        prev_status = self.db.last_sync_outcome(pair, collection)
 
         run_id = self.db.start_run("sync", pair, trigger, _now(), collection=collection)
         log.info("sync run #%s started (pair=%s, collection=%s, trigger=%s)",
@@ -484,7 +471,7 @@ class Runner:
         try:
             # Stop targets this mapping, never the scheduler or batch owner.
             self._op_task = asyncio.create_task(
-                self._do_sync(run_id, cfg, prev_status, pair, collection))
+                self._do_sync(run_id, cfg, pair, collection))
             return await self._op_task
         except asyncio.CancelledError:
             # Optional title enrichment runs after the result was committed.
@@ -501,18 +488,17 @@ class Runner:
                     "counts": {k: row["n_" + k] for k in ("create", "update", "delete")},
                     "errors": [], "warnings": []}
         except Exception as exc:
-            log.exception("sync run #%s aborted", run_id)
+            reason = f"Internal sync error: {type(exc).__name__}"
+            log.error("sync run #%s aborted: %s", run_id, reason)
             self.db.finish_run(
                 run_id, status="failed", finished_at=_now(), rc=-1,
-                n_create=0, n_update=0, n_delete=0, n_errors=1,
-                log=f"CaCs internal error: {exc}")
-            self._maybe_alert(cfg, "failed", prev_status, run_id,
-                              parser.ParsedRun(errors=[str(exc)]), -1)
+                n_create=0, n_update=0, n_delete=0, n_errors=1, log=reason)
+            self._record_outcome(cfg, pair, collection, run_id, "failed", reason)
             return {"run_id": run_id, "status": "failed", "rc": -1,
                     "counts": {"create": 0, "update": 0, "delete": 0},
-                    "errors": [str(exc)], "warnings": []}
+                    "errors": [reason], "warnings": []}
 
-    async def _do_sync(self, run_id: int, cfg: dict[str, Any], prev_status: str | None,
+    async def _do_sync(self, run_id: int, cfg: dict[str, Any],
                        pair: str | None, collection: str | None = None) -> dict[str, Any]:
         # Each mapping syncs as its own vdirsyncer pair so read_only matches this
         # mapping's direction (per-mapping bisync/one-way).
@@ -551,19 +537,28 @@ class Runner:
 
         parsed = parser.parse_sync_output(lines)
 
-        # vdirsyncer hides the cause behind "Unknown error … use -vdebug" (the
-        # traceback is only logged at DEBUG). Retry once at DEBUG (secrets
-        # redacted) to capture it — but only for GENUINE failures. A non-zero exit
-        # caused purely by skipped items (per-item 412/404) needs no traceback.
-        # …except when the credentials were rejected: the cause is already in
-        # hand, and the retry would be one more failed sign-in against a server
-        # that is rejecting us.
         rejected = auth_failure(lines)
-        if not rejected and (parsed.errors or (rc != 0 and not parsed.skipped)):
+        retried = sync_attempts.should_retry(rc, parsed, rejected)
+        final = parsed
+        if retried:
             dbg = ["vdirsyncer", "-v", "DEBUG", "-c", CONFIG_FILE, "sync", vpair]
-            _, dlines = await self._exec(dbg, secret_env, run_id)
-            lines = lines + ["", "----- DEBUG retry (redacted) -----"] + dlines
+            first_rc = rc
+            rc, dlines = await self._exec(dbg, secret_env, run_id)
+            final = parser.parse_sync_output(dlines)
             rejected = auth_failure(dlines)
+            parsed = sync_attempts.merge(parsed, final)
+            # Keep both attempts visible even if verbose DEBUG output hits the cap.
+            # Reserve space for both headers and the two truncation notices.
+            half = (housekeeping(cfg)["run_log_kb"] - 1) // 2
+            lines = [f"----- INFO rc={first_rc} -----", join_log(lines, half),
+                     f"----- DEBUG rc={rc} -----", join_log(dlines, half)]
+
+        # Only the last attempt determines success. Earlier skips cannot explain
+        # a later non-zero exit; a rejected login is never just an item skip.
+        failed = bool(rejected or final.errors or (rc != 0 and not final.skipped))
+        if failed and not parsed.errors:
+            parsed.errors.append(rejected or f"vdirsyncer exited with code {rc}")
+        status = "failed" if failed else "success_retry" if retried else "success"
 
         enrich_items: list[dict[str, Any]] = []
         for act in parsed.activities:
@@ -604,16 +599,6 @@ class Runner:
 
         counts = parsed.counts
         n_errors = len(parsed.errors)
-        # Items the server rejected (already present / refused) are skips, not
-        # failures: a run is successful unless there were real errors. A non-zero
-        # exit explained entirely by skips still counts as success.
-        if n_errors:
-            status = "failed"
-        elif rc != 0 and not parsed.skipped:
-            status = "failed"
-        else:
-            status = "success"
-
         block_note = self._note_auth(vpair, pair, collection, status, rejected)
 
         skip_note = ""
@@ -632,7 +617,9 @@ class Runner:
         )
         self.prune()
 
-        self._maybe_alert(cfg, status, prev_status, run_id, parsed, rc)
+        if failed or not parsed.skipped:
+            reason = rejected or (parsed.errors[0] if parsed.errors else None)
+            self._record_outcome(cfg, pair, collection, run_id, status, reason)
 
         # best-effort: fetch human titles/dates for changed items (never fatal)
         if enrich_items:
@@ -751,19 +738,12 @@ class Runner:
                 self.busy_since = None
                 self._op_task = None
 
-    def _maybe_alert(self, cfg: dict[str, Any], status: str, prev_status: str | None,
-                     run_id: int, parsed: parser.ParsedRun, rc: int) -> None:
-        al = cfg.get("alerts", {})
-        urls = al.get("apprise_urls", [])
-        if not urls:
-            return
-        if status == "failed" and al.get("on_failure", True):
-            body = (f"CaCs run #{run_id} failed (rc={rc}).\n\n"
-                    + "\n".join(parsed.errors[:10]) or "See logs.")
-            alerts.notify(urls, "❌ CaCs: sync failed", body, kind="failure")
-        elif status == "success" and prev_status == "failed" and al.get("on_recovery", True):
-            alerts.notify(urls, "✅ CaCs: sync recovered",
-                          f"Run #{run_id} succeeded.", kind="success")
+    def _record_outcome(self, cfg, pair, collection, run_id, status, reason):
+        # Notification failures must not rewrite a committed sync result.
+        try:
+            incidents.record(self.db.path, cfg, pair, collection, run_id, status, reason)
+        except Exception as exc:
+            log.error("Could not record alert for run #%s (%s)", run_id, type(exc).__name__)
 
     def _maybe_count_alert(self, cfg: dict[str, Any], res: dict[str, Any],
                            run_id: int) -> None:

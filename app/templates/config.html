@@ -55,6 +55,11 @@
     <div class="gc"><input type="checkbox" class="switch" id="al_fail" aria-label="Notify when a sync fails"></div>
   </div>
   <div class="gr narrowkeep">
+    <div class="gl"><label class="gt" for="al_hours">Reminder interval (hours)</label>
+      <div class="gs">Per mapping. A different failure is reported immediately, even before the next reminder.</div></div>
+    <div class="gc"><input type="number" id="al_hours" min="1" max="8760" step="1" required></div>
+  </div>
+  <div class="gr narrowkeep">
     <div class="gl"><div class="gt">Syncing recovers</div>
       <div class="gs">Sent once after a failure is over.</div></div>
     <div class="gc"><input type="checkbox" class="switch" id="al_rec" aria-label="Notify when syncing recovers"></div>
@@ -201,6 +206,7 @@ function fillGeneral(){
   $('baseurl').value=CFG.base_url||'';
   $('apprise').value=(CFG.alerts.apprise_urls||[]).join('\n');
   $('al_fail').checked=CFG.alerts.on_failure; $('al_rec').checked=CFG.alerts.on_recovery;
+  $('al_hours').value=CFG.alerts.reminder_hours ?? 6;
   $('al_drift').checked=CFG.alerts.on_drift!==false;
   const C=CFG.counts||{}; $('cnt_daily').checked=C.daily!==false;
   $('cnt_hour').value=(C.hour==null?3:C.hour);
@@ -210,18 +216,19 @@ function fillGeneral(){
   $('hk_runs').value   = H.keep_runs==null  ? 500 : H.keep_runs;
   $('hk_runlog').value = H.run_log_kb==null ? 256 : H.run_log_kb;
   showUsage();
-  ['interval','enabled','baseurl','apprise','al_fail','al_rec','al_drift','cnt_daily','cnt_hour',
+  ['interval','enabled','baseurl','apprise','al_fail','al_rec','al_hours','al_drift','cnt_daily','cnt_hour',
    'hk_logmb','hk_logkeep','hk_runs','hk_runlog']
     .forEach(id=>{ const el=$(id);
       const ev=(el.type==='checkbox'||el.tagName==='SELECT')?'change':'input';
       el.addEventListener(ev, generalDirty); });
 }
 async function saveGeneral(){
+  if(!$('al_hours').reportValidity()) return;
   CFG.interval_seconds=parseInt($('interval').value)||300; CFG.sync_enabled=$('enabled').checked;
   CFG.base_url=$('baseurl').value.trim();
   CFG.alerts={apprise_urls:$('apprise').value.split('\n').map(s=>s.trim()).filter(Boolean),
               on_failure:$('al_fail').checked, on_recovery:$('al_rec').checked,
-              on_drift:$('al_drift').checked};
+              reminder_hours:Number($('al_hours').value), on_drift:$('al_drift').checked};
   CFG.counts={daily:$('cnt_daily').checked,
               hour:Math.max(0,Math.min(23,parseInt($('cnt_hour').value)||0))};
   const clamp=(v,lo,hi,dflt)=>Math.max(lo,Math.min(hi,parseInt(v)||dflt));

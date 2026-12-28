@@ -354,7 +354,7 @@ textarea{width:100%;resize:vertical;line-height:1.5}
    ========================================================================== */
 .pill{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;
   padding:2.5px 10px;border-radius:var(--r-pill);background:var(--fill);color:var(--muted)}
-.pill.success{background:var(--ok-bg);color:var(--ok)}
+.pill.success,.pill.success_retry{background:var(--ok-bg);color:var(--ok)}
 .pill.failed{background:var(--bad-bg);color:var(--bad)}
 .pill.running{background:var(--accent-bg);color:var(--accent)}
 .pill.warn{background:var(--warn-bg);color:var(--warn)}

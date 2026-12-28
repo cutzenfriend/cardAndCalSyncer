@@ -213,15 +213,6 @@ class Database:
                 "ORDER BY id DESC LIMIT 1", (kind,))
             return cur.fetchone()
 
-    def last_sync_outcome(self, pair: str | None, collection: str | None) -> str | None:
-        """Stop is visible in history but must not resolve an earlier failure."""
-        with self._cursor() as cur:
-            cur.execute("SELECT status FROM runs WHERE kind='sync' AND pair IS ? "
-                        "AND collection IS ? AND status IN ('success','failed') "
-                        "ORDER BY id DESC LIMIT 1", (pair, collection))
-            row = cur.fetchone()
-            return row[0] if row else None
-
     def stats(self) -> dict[str, int]:
         with self._cursor() as cur:
             cur.execute("SELECT COALESCE(SUM(n_create),0) c, COALESCE(SUM(n_update),0) u, "

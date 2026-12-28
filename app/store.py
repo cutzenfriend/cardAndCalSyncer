@@ -33,7 +33,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "accounts": {},
     "pairs": {},
     "alerts": {"apprise_urls": [], "on_failure": True, "on_recovery": True,
-               "on_drift": True},
+               "on_drift": True, "reminder_hours": 6},
     "counts": {"daily": True, "hour": 3},
     # Housekeeping: how much history to keep so /data and /logs stay bounded.
     "housekeeping": {"log_max_mb": 8, "log_keep": 2, "keep_runs": 500,
