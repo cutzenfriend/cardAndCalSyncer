@@ -4,6 +4,14 @@ What changed in each release, and why it matters. Dates are the day the release
 was published. While CaCs is in beta the patch number moves for everything;
 nothing here promises a stable interface yet.
 
+## Unreleased
+
+### Fixed
+
+- Stop cancels the active mapping, not the scheduler. Cancelled runs have an
+  end time and do not clear a previous failure. Other mappings keep running;
+  the stopped mapping waits until its next scheduled interval.
+
 ## v0.1.1-beta — 2026-12-20
 
 ### Added

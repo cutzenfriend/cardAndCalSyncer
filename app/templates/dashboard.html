@@ -24,6 +24,8 @@
         <div class="state ok">Last run succeeded</div>
       {% elif status.last_run.status == 'failed' %}
         <div class="state bad">Last run failed</div>
+      {% elif status.last_run.status == 'cancelled' %}
+        <div class="state">Last run cancelled</div>
       {% else %}
         <div class="state">Running</div>
       {% endif %}

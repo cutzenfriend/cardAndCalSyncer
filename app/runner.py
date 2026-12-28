@@ -385,7 +385,7 @@ class Runner:
     def cancel(self) -> bool:
         """Cancel the currently-running operation (frees the lock)."""
         t = self._op_task
-        if t is not None and not t.done():
+        if t is not None and not t.done() and not t.cancelling():
             t.cancel()
             return True
         return False
@@ -408,7 +408,6 @@ class Runner:
         async with self._lock:
             self.busy = True
             self.busy_since = time.time()
-            self._op_task = asyncio.current_task()
             try:
                 if collection is not None:
                     return await self._run_sync_inner(pair, collection, trigger)
@@ -424,6 +423,7 @@ class Runner:
                 errors: list[str] = []
                 warnings: list[str] = []
                 failed = False
+                cancelled = False
                 skipped = 0
                 last_id = None
                 for short in shorts:
@@ -434,10 +434,12 @@ class Runner:
                     errors += r.get("errors", [])
                     warnings += r.get("warnings", [])
                     failed = failed or r.get("status") == "failed"
+                    cancelled |= r.get("status") == "cancelled"
                     skipped += r.get("status") == "skipped"
                 # Nothing ran: every mapping is being held back. Saying "success"
                 # here would report a sync that never happened.
                 status = ("failed" if failed
+                          else "cancelled" if cancelled
                           else "skipped" if skipped == len(shorts)
                           else "success")
                 return {"run_id": last_id, "status": status,
@@ -465,14 +467,30 @@ class Runner:
                         "errors": [], "warnings": []}
 
         cfg = self.store.get()
-        prev = self.db.last_run("sync")
-        prev_status = prev["status"] if prev else None
+        prev_status = self.db.last_sync_outcome(pair, collection)
 
         run_id = self.db.start_run("sync", pair, trigger, _now(), collection=collection)
         log.info("sync run #%s started (pair=%s, collection=%s, trigger=%s)",
                  run_id, pair, collection, trigger)
         try:
-            return await self._do_sync(run_id, cfg, prev_status, pair, collection)
+            # Stop targets this mapping, never the scheduler or batch owner.
+            self._op_task = asyncio.create_task(
+                self._do_sync(run_id, cfg, prev_status, pair, collection))
+            return await self._op_task
+        except asyncio.CancelledError:
+            # Optional title enrichment runs after the result was committed.
+            # A late Stop must not overwrite that result or send another alert.
+            row = self.db.get_run(run_id)
+            if row and row["status"] == "running":
+                self.db.finish_run(run_id, status="cancelled", finished_at=_now(), rc=-1,
+                                   n_create=0, n_update=0, n_delete=0, n_errors=0,
+                                   log="Sync cancelled before completion.")
+            if asyncio.current_task().cancelling():
+                raise  # shutdown: do not advance to the next mapping
+            row = self.db.get_run(run_id)
+            return {"run_id": run_id, "status": row["status"], "rc": row["rc"],
+                    "counts": {k: row["n_" + k] for k in ("create", "update", "delete")},
+                    "errors": [], "warnings": []}
         except Exception as exc:
             log.exception("sync run #%s aborted", run_id)
             self.db.finish_run(

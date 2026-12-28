@@ -166,9 +166,13 @@ async def lifespan(app: FastAPI):
     ctask = asyncio.create_task(_counts_scheduler())
     _bg_tasks.add(ctask)
     log.info("%s started – data dir: %s", APP_NAME, DATA_DIR)
-    yield
-    task.cancel()
-    ctask.cancel()
+    try:
+        yield
+    finally:
+        task.cancel()
+        ctask.cancel()
+        await asyncio.gather(task, ctask, return_exceptions=True)
+        _bg_tasks.difference_update((task, ctask))
 
 
 app = FastAPI(title=APP_NAME, lifespan=lifespan)
@@ -789,7 +793,7 @@ async def api_clear_activity(request: Request, _: str = Depends(require_api)):
 
 
 @app.post("/api/cancel")
-def api_cancel(_: str = Depends(require_api)):
+async def api_cancel(_: str = Depends(require_api)):
     return {"ok": True, "cancelled": runner.cancel()}
 
 
