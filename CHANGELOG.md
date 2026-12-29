@@ -8,6 +8,12 @@ nothing here promises a stable interface yet.
 
 ### Added
 
+- Configurable display time zone and event-aware calendar parsing. The Clear
+  date filter now uses event dates instead of time zone transition dates.
+- Clear requires a complete preview and explicit confirmation. Full clears also
+  require the selected names. Resume unfinished work in blocks. Affected mappings
+  stay paused across restarts until their sync state is safe to use.
+
 - Per-mapping incident reminders, configurable in hours (default: six), with
   a separate recovery notice and failure count. State survives restarts.
 

@@ -16,6 +16,11 @@
 {% endif %}
 
 <div id="authblocks"></div>
+<div id="clearblocks" class="note warn" role="status" hidden>
+  <b>Sync paused for unfinished Clear operations.</b>
+  <span id="clearlist"></span>
+  Resume Clear under <a href="/config">Configuration</a> to finish each mapping.
+</div>
 
 <section class="status">
   <div class="gl">
@@ -221,6 +226,8 @@
     const s=await api('/api/status'); const b=document.getElementById('toggleBtn');
     b.textContent = s.sync_enabled ? 'Pause' : 'Resume'; b.dataset.on=s.sync_enabled?'1':'0';
     renderBlocks(s.auth_blocks);
+    document.getElementById('clearblocks').hidden=!(s.clear_blocks||[]).length;
+    document.getElementById('clearlist').textContent=(s.clear_blocks||[]).join(', ');
   }
   async function toggleSync(){
     const b=document.getElementById('toggleBtn'); const on=b.dataset.on==='1';

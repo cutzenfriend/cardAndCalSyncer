@@ -69,6 +69,52 @@ class Repairs(unittest.IsolatedAsyncioTestCase):
         return await fixuids.run_fix(self.store, "p", "a", collection, threshold, execute,
                                      db_path=self.db, continuation=token)
 
+    async def test_inventory_requires_confirmed_absence(self):
+        async def vanished(href):
+            del self.cal.data[href]
+            raise TimeoutError()
+
+        with patch.object(self.cal, 'get', side_effect=NotFoundError('old')):
+            first = await self.fix()
+        self.assertEqual(first['pending'], 1)  # still listed
+        with patch.object(self.cal, 'get', vanished):
+            retry = await self.fix(first['continuation'])
+        self.assertEqual(retry['pending'], 1)  # timeout is not proof
+        result = await self.fix(first['continuation'])
+        self.assertTrue(result['complete'])
+        self.assertEqual((result['errors'], result['fixed'], result['pending']), ([], 0, 0))
+        self.assertFalse(self.cal.uploads or self.cal.deletes)
+
+    async def test_fixed_now_counts_only_new_confirmations(self):
+        preview = await self.fix(execute=False)
+        with patch.object(fixuids, 'MAX_ITEMS', 1):
+            first = await self.fix(collection=None)
+        token = first['continuation']
+        self.assertIsNotNone(token)
+        resumed = await self.fix(collection=None)  # implicit resume
+        replay = await self.fix(token, collection=None)
+        results = (preview, first, resumed, replay)
+        self.assertEqual([r['fixed'] for r in results], [0, 1, 2, 2])
+        self.assertEqual([r.get('fixed_now') for r in results], [0, 1, 1, 0])
+        for result in results:
+            self.assertIs(type(result['fixed_now']), int)
+
+    async def test_unfinished_only_overlapping_execute_jobs(self):
+        import repair_journal as journal
+        self.cal.data['other'] = (event('short', 'Other'), '"3"')
+        with patch.object(fixuids, 'MAX_ITEMS', 1):
+            await self.fix(execute=False)
+            self.assertIs(journal.unfinished(self.db, 'p'), False)
+            first = await self.fix()
+        self.assertEqual(first['pending'], 2)  # ready + queued
+        self.assertFalse(journal.blocked(self.db, 'p'))
+        self.assertIs(journal.unfinished(self.db, 'p'), True)
+        self.assertTrue(journal.unfinished(self.db, 'p', 'one'))
+        self.assertFalse(journal.unfinished(self.db, 'p', 'two'))
+        self.assertFalse(journal.unfinished(self.db, 'q'))
+        await self.fix(first['continuation'])
+        self.assertFalse(journal.unfinished(self.db, 'p'))
+
     async def test_delete_retry(self):
         self.cal.fail = "delete"
         first = await self.fix()
@@ -257,6 +303,37 @@ class Repairs(unittest.IsolatedAsyncioTestCase):
         result = await self.fix(first["continuation"])
         self.assertEqual(result["fixed"], 1)
         self.assertEqual(cal.uploads, attempted)
+    async def test_binding_ignores_policy_but_checks_both_ids(self):
+        mapping = self.store.get()['pairs']['p']['collections'][0]
+        mapping.extend(['a_to_b', 'a wins'])
+        self.cal.fail = 'delete'
+        first = await self.fix()
+        self.cal.fail = None
+        mapping[3:] = ['b_to_a', 'b wins']
+        for index in (1, 2):
+            mapping[index] = 'changed'
+            with self.assertRaisesRegex(ValueError, 'target changed'):
+                await self.fix(first['continuation'])
+            mapping[index] = 'one'
+        self.assertTrue((await self.fix(first['continuation']))['complete'])
+
+    async def test_legacy_binding_upgrades_on_verified_resume(self):
+        from contextlib import closing
+        import repair_journal as journal
+        mapping = self.store.get()['pairs']['p']['collections'][0]
+        mapping.extend(['a_to_b', 'a wins'])
+        legacy = fixuids.digest(json.dumps(['A', 'B', 'calendar', mapping]))
+        self.cal.fail = 'delete'
+        token = (await self.fix())['continuation']
+        with closing(journal.connect(self.db)) as db, db:
+            db.execute("UPDATE repair_jobs SET binding=? || substr(binding, instr(binding, ':')) WHERE token=?",
+                       (legacy, token))
+        self.assertEqual((await self.fix(token))['pending'], 1)
+        mapping[3:] = ['b_to_a', 'b wins']
+        self.cal.fail = None
+        self.assertTrue((await self.fix(token))['complete'])
+        self.assertEqual(len(self.cal.uploads), 1)
+
     async def test_unresolved_mapping_can_be_loaded(self):
         with patch("enrich._collection_deltas", return_value={"two": ({}, {})}):
             unresolved = await self.fix()

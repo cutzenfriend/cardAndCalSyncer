@@ -206,11 +206,21 @@ the accent colour changes; the PNGs it writes are committed.
 - **Initial sync / duplicates:** vdirsyncer matches by UID, so duplicates only
   happen when the *same* event has *different* UIDs on each side. If you do get
   duplicates, the reliable fix is to set the pair to **one-way (A→B)**, use
-  **Configuration → pair → Clear B…** to empty the target side (preview shows the
-  count; optional "only items newer than N months"), then sync once so B mirrors
-  A. Clearing a CalDAV side (iCloud/Nextcloud) is solid; clearing **Google** is
-  best-effort. To just validate a setup without changing anything, use **Load
-  collections** (discovery is read-only).
+  **Configuration → pair → Clear B…** only if you intend to delete the target
+  items permanently. Back up the target yourself first. Complete the preview
+  and confirm the selection. For a full clear, type each calendar or address
+  book name. New or modified entries are not part of the confirmed selection.
+  To check a setup without changing anything use **Load collections** instead.
+- **Interrupted Clear:** resume from the same pair and side. The dashboard lists
+  affected mappings; they stay paused until deletion and sync-state reset have
+  finished. Do not remove the database or restore old sync state to bypass a
+  hold. No automatic backup or undo is provided.
+- **Calendar dates:** Configuration → display time zone (default Europe/Berlin)
+  controls newly resolved activity dates and Clear's local cutoff. Each month
+  represents 30 days. The cutoff date and future events are included. Floating
+  times keep their clock time; all-day dates do not shift. Ambiguous dates and
+  series spanning protected dates are skipped by the windowed filter. Contacts
+  have no date filter. No event times are rewritten on the server.
 - **Google Contacts rejects creates of trashed UIDs:** when you delete/clear
   Google contacts they go to **Trash** for ~30 days and keep their UIDs, so a
   re-sync that re-creates them gets `400 INVALID_ARGUMENT` (Google's stand-in for

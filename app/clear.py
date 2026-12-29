@@ -1,26 +1,31 @@
-"""Destructive helper: empty one side's mapped collections before a first sync,
-to avoid duplicates (then mirror from the other side, e.g. with direction A->B).
-
-Reuses vdirsyncer's storages (list/get/delete). Reliable for CalDAV/CardDAV;
-best-effort for Google. Supports an optional 'only items newer than N months'
-window. Preview (execute=False) counts + samples without deleting.
-"""
-from __future__ import annotations
-
-import logging
+"""Clear only the durable, explicitly confirmed inventory. No background retries."""
+from contextlib import closing
+from datetime import datetime, timedelta
+import hashlib
+import json
 import os
-import re
-from datetime import date, timedelta
-from typing import Any
+import time
+from zoneinfo import ZoneInfo
 
 import aiohttp
-
+from vdirsyncer.exceptions import NotFoundError, PreconditionFailed
+import clear_journal as journal
 import enrich
+from fixuids import strong
 from store import vpair_name
 
-log = logging.getLogger("cacs.clear")
+MAX_ITEMS = 10000
 
-MAX_ITEMS = 10000  # safety cap
+
+def _check_mapping(pair_id, short):
+    for name in (pair_id, short):
+        if (not isinstance(name, str) or not name.strip() or name in ('.', '..')
+                or '/' in name or '\\' in name or '\x00' in name):
+            raise ValueError('Invalid mapping name')
+    base = os.path.join(enrich.STATUS_PATH, vpair_name(pair_id, short))
+    if os.path.islink(base):
+        raise ValueError('Invalid status directory')
+    return base
 
 
 def _reset_sync_status(pair_id: str, short: str) -> list[str]:
@@ -28,130 +33,193 @@ def _reset_sync_status(pair_id: str, short: str) -> list[str]:
     a fresh first sync. Without this, vdirsyncer trips its "Storage was completely
     emptied" guard after we deliberately cleared a side and refuses to sync."""
     removed: list[str] = []
-    base = os.path.join(enrich.STATUS_PATH, vpair_name(pair_id, short))
+    base = _check_mapping(pair_id, short)
     for suffix in (".items", ".items-journal", ".items-wal", ".items-shm"):
         path = os.path.join(base, short + suffix)
         try:
-            if os.path.exists(path):
-                os.remove(path)
-                removed.append(path)
-        except Exception:
+            os.remove(path)
+            removed.append(path)
+        except FileNotFoundError:
             pass
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            continue
+        raise OSError('Status file still exists')
     return removed
 
 
-def _item_date(raw: str) -> date | None:
-    v = enrich._field(enrich._unfold(raw), "DTSTART")
-    if not v:
-        return None
-    m = re.match(r"(\d{4})(\d{2})(\d{2})", v)
-    if not m:
-        return None
+def identity(config):
+    # Bind routing and account identity, not credentials that may need rotation
+    # before an interrupted operation can resume.
+    fields = ('name', 'kind', 'type', 'username', 'url', 'cal_url', 'card_url',
+              'collection', 'client_id', 'token_file')
+    return {k: config.get(k) for k in fields}
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+async def preview(db, key, storage, budget, cutoff, zone):
+    if not db.execute('SELECT listed FROM clear_maps WHERE token=? AND collection=?', key).fetchone()[0]:
+        listing = []
+        async for href, tag in storage.list():
+            if not isinstance(href, str) or not href.strip():
+                raise ValueError('Missing resource identifier')
+            listing.append((*key, href, tag))
+        with db:
+            db.executemany('INSERT INTO clear_items(token,collection,href,etag) VALUES(?,?,?,?)', listing)
+            db.execute('UPDATE clear_maps SET listed=1 WHERE token=? AND collection=?', key)
+    queued = db.execute("""SELECT href,etag FROM clear_items WHERE token=? AND collection=?
+            AND state='queued' ORDER BY error IS NOT NULL,rowid LIMIT ?""", (*key, budget)).fetchall()
+    for href, version in queued:
+        try:
+            item, tag = await storage.get(href)
+            if not strong(tag) or tag != version:
+                raise ValueError('Unverified version')
+            state = 'selected'
+            if cutoff is not None:
+                from calendar_data import classify
+                state = classify(item.raw, cutoff, zone)
+                if state not in ('selected','outside','invalid','protected'):
+                    raise ValueError('Unknown classification')
+            fingerprint = digest(item.raw)
+        except Exception as exc:
+            journal.update(db, key, href, error=f'Read/version failed: {type(exc).__name__}')
+        else:
+            journal.update(db, key, href, state=state, digest=fingerprint, error=None)
+    return len(queued)
+
+
+async def delete_one(db, key, storage, row):
+    href = row['href']
     try:
-        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-    except ValueError:
-        return None
+        item, tag = await storage.get(href)
+    except NotFoundError:
+        if row['state'] == 'intent':
+            if any([h == href async for h, _ in storage.list()]):
+                raise ValueError('Inconsistent inventory')
+            journal.update(db, key, href, state='deleted', error=None)
+        else:
+            journal.update(db, key, href, state='changed', error=None)
+        return
+    if tag != row['etag'] or digest(item.raw) != row['digest']:
+        if row['state'] == 'intent':
+            raise ValueError('Ambiguous delete outcome')
+        journal.update(db, key, href, state='changed', error=None)
+        return
+    journal.update(db, key, href, state='intent', error='Delete outcome unknown')
+    try:
+        await storage.delete(href, tag)
+    except PreconditionFailed:
+        journal.update(db, key, href, state='changed', error=None)
+        return
+    journal.update(db, key, href, state='deleted', error=None)
 
 
-async def run_clear(store, pair_id: str, side: str, months: int,
-                    execute: bool, collection: str | None = None) -> dict[str, Any]:
-    cfg = store.get()
-    pair = cfg["pairs"].get(pair_id)
-    if not pair:
-        raise ValueError("Unknown pair")
-    svc = pair.get("service", "calendar")
-    accs = cfg["accounts"]
-    acc_id = pair["a"] if side == "a" else pair["b"]
-    acc = accs.get(acc_id, {})
-    if not pair.get("collections"):
-        raise ValueError("No mappings yet — add mappings and load collections first")
-    deltas = enrich._collection_deltas(pair_id)
-    if not deltas:
-        raise ValueError("Run 'Load collections' first (no discovery cache)")
-    if acc.get("kind") == "google":
-        suf = "cal" if svc == "calendar" else "card"
-        if not os.path.exists(os.path.join(enrich.TOKEN_DIR, f"acc_{acc_id}_{suf}.token")):
-            raise ValueError("Connect Google first")
-        os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
+def finish_map(db, key, pair_id):
+    states = {r[0] for r in db.execute(
+        'SELECT DISTINCT state FROM clear_items WHERE token=? AND collection=?', key)}
+    if states.intersection(('intent', 'selected')):
+        return
+    if 'deleted' in states:
+        try:
+            _reset_sync_status(pair_id, key[1])
+        except Exception as exc:
+            journal.update(db, key, error=f'Status reset failed: {type(exc).__name__}')
+            return
+    journal.update(db, key, blocked=False, reset='deleted' in states, error=None)
 
-    # the "newer than N months" window only makes sense for calendars (vCards
-    # have no date) — ignore it for contacts and clear everything.
-    cutoff = (date.today() - timedelta(days=30 * months)
-              if months and months > 0 and svc == "calendar" else None)
 
+async def run_clear(store, pair_id, side, months, execute, collection=None, *,
+                    db_path, token=None, confirmed=False, names=None):
     from vdirsyncer.cli.utils import storage_instance_from_config
-
-    count = deleted = 0
-    samples: list[str] = []
-    errors: list[str] = []
-    processed = 0
-
-    async with aiohttp.TCPConnector(limit_per_host=4) as conn:
-        for mapping in pair["collections"]:
-            short = mapping[0]
-            if collection and short != collection:
-                continue  # only the chosen calendar/address book
-            delta = deltas.get(short, ({}, {}))[0 if side == "a" else 1]
-            conf = enrich.build_collection_config(acc_id, acc, svc, delta)
-            if not conf:
-                errors.append(f"{short}: no resolved collection URL — load collections again")
-                continue
-            try:
-                storage = await storage_instance_from_config(conf, create=False, connector=conn)
-                # storage.list() is an async generator -> iterate with `async for`
-                async for href, etag in storage.list():
-                    if processed >= MAX_ITEMS:
-                        break
-                    processed += 1
-                    if cutoff is None:
-                        # no date window: every item qualifies
-                        count += 1
-                        if not execute and len(samples) < 8:
-                            try:
-                                it, _ = await storage.get(href)
-                                t, _ = enrich.parse_item(it.raw)
-                                if t:
-                                    samples.append(t)
-                            except Exception:
-                                pass
-                        if execute:
-                            try:
-                                await storage.delete(href, etag)
-                                deleted += 1
-                            except Exception as exc:
-                                errors.append(f"{short}: delete failed: {exc}")
-                    else:
-                        # date window: keep old/undateable, act on recent (>= cutoff)
-                        try:
-                            it, _ = await storage.get(href)
-                            d = _item_date(it.raw)
-                            t, _ = enrich.parse_item(it.raw)
-                        except Exception:
-                            continue  # can't evaluate -> keep (safe)
-                        if d is None or d < cutoff:
+    if side not in ('a','b') or type(months) is not int or months < 0 or type(execute) is not bool:
+        raise ValueError('Invalid Clear selection')
+    cfg = store.get()
+    pair = cfg['pairs'].get(pair_id)
+    if not pair:
+        raise ValueError('Unknown pair')
+    svc = pair.get('service','calendar')
+    if months and svc != 'calendar':
+        raise ValueError('Date filters require a calendar')
+    acc_id = pair[side]
+    acc = cfg['accounts'][acc_id]
+    if acc.get('kind') == 'google':
+        suffix = 'cal' if svc == 'calendar' else 'card'
+        if not os.path.isfile(os.path.join(enrich.TOKEN_DIR, f'acc_{acc_id}_{suffix}.token')):
+            raise ValueError('Connect Google first')
+    zone = cfg.get('display_timezone') or 'Europe/Berlin'
+    cutoff = datetime.now(ZoneInfo(zone)).date() - timedelta(days=30*months) if months else None
+    deltas = enrich._collection_deltas(pair_id)
+    configs, labels = {}, {}
+    selection = []
+    for mapping in pair.get('collections', []):
+        short = mapping[0]
+        if collection is not None and collection != short:
+            continue
+        _check_mapping(pair_id, short)
+        delta = deltas.get(short, ({}, {}))[0 if side == 'a' else 1]
+        conf = enrich.build_collection_config(acc_id, acc, svc, delta) if delta else None
+        if not conf or short in configs:
+            raise ValueError('Missing or ambiguous mapping; reload collections')
+        configs[short] = conf
+        labels[short] = (pair.get('labels') or {}).get(short) or short
+        selection.append((mapping, [identity(d) for d in deltas[short]], identity(conf)))
+    if not configs:
+        raise ValueError('No matching collections')
+    if execute and (confirmed is not True or (not months and names != labels)):
+        raise ValueError('Clear confirmation required')
+    params = dict(pair=pair_id, side=side, collection=collection, months=months,
+                  account=acc.get('name') or acc_id, timezone=zone,
+                  cutoff=cutoff.isoformat() if cutoff else None)
+    accounts = [(pair[k], identity(cfg['accounts'][pair[k]])) for k in ('a','b')]
+    binding = digest(json.dumps([accounts, svc, selection, labels], sort_keys=True))
+    journal.init(db_path)
+    budget = MAX_ITEMS
+    with closing(journal.connect(db_path)) as db:
+        token = journal.start(db, params, binding, labels, token, execute)
+        initial = journal.report(db, token)
+        if initial['stage'] == 'ready':
+            return initial
+        before = initial['deleted']
+        async with aiohttp.TCPConnector(limit_per_host=4) as conn:
+            for short, conf in configs.items():
+                key = token, short
+                if execute and not db.execute('SELECT blocked FROM clear_maps WHERE token=? AND collection=?', key).fetchone()[0]:
+                    continue
+                try:
+                    if execute:
+                        pending = db.execute("""SELECT * FROM clear_items WHERE token=? AND collection=?
+                            AND state IN ('selected','intent') ORDER BY rowid LIMIT ?""", (*key,budget)).fetchall()
+                        if not pending:
+                            finish_map(db, key, pair_id)
                             continue
-                        count += 1
-                        if t and len(samples) < 8:
-                            samples.append(t)
-                        if execute:
-                            try:
-                                await storage.delete(href, etag)
-                                deleted += 1
-                            except Exception as exc:
-                                errors.append(f"{short}: delete failed: {exc}")
-            except Exception as exc:
-                errors.append(f"{short}: {exc}")
-                continue
-
-    # After a real clear, reset vdirsyncer's sync status for the affected
-    # mapping(s) so the next sync re-mirrors from the other side instead of
-    # tripping the "Storage was completely emptied" guard.
-    status_reset: list[str] = []
-    if execute:
-        for m in pair["collections"]:
-            if not collection or m[0] == collection:
-                status_reset += _reset_sync_status(pair_id, m[0])
-
-    return {"count": count, "deleted": deleted, "samples": samples,
-            "errors": errors, "account": acc.get("name", acc_id), "side": side,
-            "collection": collection or "all", "status_reset": len(status_reset)}
+                    storage = await storage_instance_from_config(conf, create=False, connector=conn)
+                    journal.update(db, key, error=None)
+                    if not execute:
+                        budget -= await preview(db, key, storage, budget, cutoff, zone)
+                        continue
+                    for row in pending:
+                        budget -= 1
+                        try:
+                            await delete_one(db, key, storage, row)
+                        except Exception as exc:
+                            journal.update(db, key, row['href'], error=f'Delete failed: {type(exc).__name__}')
+                            break
+                    finish_map(db, key, pair_id)
+                except Exception as exc:
+                    journal.update(db, key, error=f'Collection failed: {type(exc).__name__}')
+        with db:
+            if execute:
+                db.execute("""UPDATE clear_runs SET stage='done' WHERE token=? AND NOT EXISTS
+                    (SELECT 1 FROM clear_maps WHERE token=? AND blocked)""", (token,token))
+            else:
+                db.execute("""UPDATE clear_runs SET stage='ready', expires=? WHERE token=? AND stage='preview'
+                    AND NOT EXISTS (SELECT 1 FROM clear_maps WHERE token=? AND (NOT listed OR error IS NOT NULL))
+                    AND NOT EXISTS (SELECT 1 FROM clear_items WHERE token=? AND state='queued')""",
+                    (time.time()+journal.TTL,token,token,token))
+        report = journal.report(db, token)
+        report['deleted_now'] = report['deleted'] - before
+        return report

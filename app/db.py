@@ -100,7 +100,7 @@ class Database:
         """Single runner startup: never resume remote writes implicitly."""
         with self._cursor() as cur:
             cur.execute("UPDATE runs SET status='incomplete', finished_at=?, rc=-1, "
-                        "log=log || ? WHERE status='running' AND kind IN ('repair','sync')",
+                        "log=log || ? WHERE status='running' AND kind IN ('repair','sync','clear')",
                         (now, "Interrupted before completion. Check remote state before retrying."))
 
     def start_run(self, kind: str, pair: str | None, trigger: str, started_at: str,

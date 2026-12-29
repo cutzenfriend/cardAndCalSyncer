@@ -1,6 +1,8 @@
 """Durable repair inventory and write-ahead state. Runner serializes mutations."""
 from contextlib import closing
 from datetime import datetime, timezone
+import hashlib
+import json
 import sqlite3
 import time
 import uuid
@@ -31,6 +33,15 @@ def init(db_path):
             CREATE INDEX IF NOT EXISTS repair_open ON repair_items(status, token, collection);
             COMMIT;
         """)
+
+
+def unfinished(db_path, pair, collection=None) -> bool:
+    """Include open execute jobs even before inventory or the first write."""
+    with closing(connect(db_path)) as db:
+        return bool(db.execute("""
+            SELECT 1 FROM repair_jobs WHERE execute AND NOT finished
+            AND (? IS NULL OR pair=?) AND (? IS NULL OR collection=?) LIMIT 1
+        """, (pair, pair, collection, collection)).fetchone())
 
 
 def blocked(db_path, pair, collection=None):
@@ -71,7 +82,26 @@ def history(db_path, pair):
         return rows
 
 
-def start(db, pair, selection, side, threshold, execute, bindings, token):
+def mapping_id(pair, mapping):
+    identity = [pair['a'], pair['b'], pair.get('service', 'calendar'), mapping]
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def migrate_mapping_ids(db_path, pid, previous):
+    # Resume validates every collection in an open token, even finished siblings.
+    with closing(connect(db_path)) as db, db:
+        for mapping in previous['collections']:
+            legacy = mapping_id(previous, mapping)
+            current = mapping_id(previous, mapping[:3])
+            if legacy != current:
+                db.execute("""
+                    UPDATE repair_jobs SET binding = ? || substr(binding, instr(binding, ':'))
+                    WHERE pair=? AND collection=? AND substr(binding, 1, instr(binding, ':')) = ?
+                    AND token IN (SELECT token FROM repair_jobs WHERE pair=? AND execute AND NOT finished)
+                """, (current, pid, mapping[0], legacy + ':', pid))
+
+
+def start(db, pair, selection, side, threshold, execute, bindings, token, *, legacy_ids=None):
     args = (pair, selection, side, threshold, execute)
     if token is None and execute:
         for row in db.execute('SELECT * FROM repair_jobs WHERE pair=? AND execute AND NOT finished', (pair,)):
@@ -90,7 +120,11 @@ def start(db, pair, selection, side, threshold, execute, bindings, token):
                 current = bindings[row['collection']]
                 if current == before:
                     continue
-                if row['listed'] or not before.endswith(':') or not current.startswith(before):
+                # Upgrade only a verified full-mapping hash; retain the storage target check.
+                mapping_id, _, target = before.partition(':')
+                if legacy_ids and mapping_id == legacy_ids[row['collection']]:
+                    before = current.partition(':')[0] + ':' + target
+                if current != before and (row['listed'] or not before.endswith(':') or not current.startswith(before)):
                     raise ValueError('Repair target changed')
                 db.execute('UPDATE repair_jobs SET binding=? WHERE token=? AND collection=?',
                            (current, token, row['collection']))

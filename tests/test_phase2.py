@@ -50,6 +50,15 @@ class SyncResult(unittest.IsolatedAsyncioTestCase):
             with self.subTest(answer=answer):
                 await self.sync(answer)
 
+    async def test_skip_only_explains_regular_vdirsyncer_failure(self):
+        lines = [COPY, 'error: Unknown error occurred for p/one: 412 Precondition Failed']
+        for rc in (1, -15, 130, 7):
+            with self.subTest(rc=rc):
+                result = await self.sync((rc, lines.copy()))
+                self.assertEqual(result['skipped'], 1)
+                self.assertEqual(result['status'], 'success' if rc == 1 else 'failed')
+                self.assertEqual(result['rc'], rc)
+
     async def test_nonzero_retry_cannot_hide_behind_earlier_skip(self):
         res = await self.sync((1,[COPY, 'error: Unknown error occurred for p/one: 404 Not Found',
                                    'error: Connection timed out']), (7, []))

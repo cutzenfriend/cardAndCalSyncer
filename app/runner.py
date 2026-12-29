@@ -12,6 +12,7 @@ from typing import Any
 
 import alerts
 import clear as clear_mod
+import clear_journal
 import confgen
 import counts as counts_mod
 import diagnose as diag_mod
@@ -181,6 +182,7 @@ def _first_failure_block(lines: list[str]) -> tuple[str, str]:
 
 class Runner:
     def __init__(self, db: Database, store: ConfigStore):
+        clear_journal.init(db.path)
         incidents.init(db.path)
         repair_journal.init(db.path)
         db.close_interrupted_runs(_now())
@@ -190,6 +192,7 @@ class Runner:
         self.busy = False
         self.busy_since: float | None = None
         self.busy_what: str | None = None
+        self.busy_pair: str | None = None
         self._op_task: asyncio.Task | None = None
 
     def _run_log(self, lines: list[str]) -> str:
@@ -441,11 +444,18 @@ class Runner:
                 self.busy_since = None
                 self._op_task = None
 
+    def write_hold(self, pair: str | None, collection: str | None) -> str | None:
+        if clear_journal.blocked(self.db.path, pair, collection):
+            return "unfinished Clear"
+        if repair_journal.blocked(self.db.path, pair, collection):
+            return "unfinished UID repair"
+        return None
+
     async def _run_sync_inner(self, pair: str | None, collection: str | None,
                               trigger: str) -> dict[str, Any]:
         vpair = vpair_name(pair, collection)
-        if repair_journal.blocked(self.db.path, pair, collection):
-            reason = f"{vpair}: unfinished UID repair; resume it before syncing"
+        if hold := self.write_hold(pair, collection):
+            reason = f"{vpair}: {hold}; resume it before syncing"
             log.warning(reason)
             return {"run_id": None, "status": "skipped", "rc": 0,
                     "counts": {"create": 0, "update": 0, "delete": 0},
@@ -555,7 +565,8 @@ class Runner:
 
         # Only the last attempt determines success. Earlier skips cannot explain
         # a later non-zero exit; a rejected login is never just an item skip.
-        failed = bool(rejected or final.errors or (rc != 0 and not final.skipped))
+        skip_only = rc == 1 and final.skipped
+        failed = bool(rejected or final.errors or (rc != 0 and not skip_only))
         if failed and not parsed.errors:
             parsed.errors.append(rejected or f"vdirsyncer exited with code {rc}")
         status = "failed" if failed else "success_retry" if retried else "success"
@@ -694,8 +705,8 @@ class Runner:
                 cfg = self.store.get()
                 if pair not in cfg["pairs"]:
                     return {"status": "failed", "reason": "unknown pair", "detail": ""}
-                if repair_journal.blocked(self.db.path, pair, collection):
-                    return {"status": "failed", "reason": "Unfinished UID repair", "detail": ""}
+                if hold := self.write_hold(pair, collection):
+                    return {"status": "failed", "reason": hold, "detail": ""}
                 run_id = self.db.start_run("diagnose", pair, "manual", _now(),
                                            collection=collection)
                 svc = cfg["pairs"][pair].get("service", "calendar")
@@ -770,40 +781,53 @@ class Runner:
 
     # --- clear (destructive) -----------------------------------------------
     async def clear(self, pair: str, side: str, months: int, execute: bool,
-                    collection: str | None = None) -> dict[str, Any]:
+                    collection: str | None = None, *, token: str | None = None,
+                    confirmed: bool = False, names: dict | None = None) -> dict[str, Any]:
         async with self._lock:
             self.busy = True
             self.busy_since = time.time()
             self._op_task = asyncio.current_task()
             run_id = None
+            self.busy_what = "clear"
+            self.busy_pair = pair
             try:
                 if execute:
-                    if repair_journal.blocked(self.db.path, pair, collection):
+                    if repair_journal.unfinished(self.db.path, pair, collection):
                         raise ValueError("Resolve the unfinished UID repair before clearing")
-                    run_id = self.db.start_run("clear", pair, "manual", _now())
+                    if not token or confirmed is not True:
+                        raise ValueError("A completed preview and confirmation are required")
+                    run_id = self.db.start_run("clear", pair, "manual", _now(), collection=collection)
                 res = await asyncio.wait_for(
-                    clear_mod.run_clear(self.store, pair, side, months, execute, collection),
-                    timeout=900)
+                    clear_mod.run_clear(self.store, pair, side, months, execute, collection,
+                                        db_path=self.db.path, token=token,
+                                        confirmed=confirmed, names=names), timeout=900)
                 if run_id is not None:
+                    pending = res["stage"] != "done" or any(r["blocked"] for r in res["rows"])
+                    status = "incomplete" if pending else "failed" if res["errors"] else "success"
+                    fields = ("collection", "selected", "deleted", "outside", "protected", "invalid",
+                              "unreadable", "changed", "failed", "pending", "reset", "blocked")
+                    report = [" · ".join(f"{k}: {r[k]}" for k in fields if k in r) for r in res["rows"]]
                     self.db.finish_run(
-                        run_id, status="failed" if res["errors"] else "success",
-                        finished_at=_now(), rc=0, n_create=0, n_update=0,
-                        n_delete=res["deleted"], n_errors=len(res["errors"]),
-                        log=(f"Cleared {res['deleted']} item(s) from {res['account']} "
-                             f"(side {side}, calendar: {res['collection']}).\n"
-                             + "\n".join(res["errors"])))
+                        run_id, status=status, finished_at=_now(), rc=0 if status == "success" else -1,
+                        n_create=0, n_update=0, n_delete=res["deleted_now"], n_errors=len(res["errors"]),
+                        log=self._run_log([f"Clear on side {side}: {res['deleted']} of {res['count']} "
+                                           f"deleted across all blocks ({status}).", *report, *res["errors"]]))
                     res["run_id"] = run_id
                 return res
-            except Exception as exc:
+            except (asyncio.CancelledError, Exception) as exc:
+                cancelled = isinstance(exc, asyncio.CancelledError)
                 if run_id is not None:
-                    self.db.finish_run(run_id, status="failed", finished_at=_now(), rc=-1,
-                                       n_create=0, n_update=0, n_delete=0, n_errors=1,
-                                       log=f"Clear failed: {exc}")
+                    status = "cancelled" if cancelled else "incomplete" if isinstance(exc, TimeoutError) else "failed"
+                    self.db.finish_run(run_id, status=status, finished_at=_now(), rc=-1,
+                                       n_create=0, n_update=0, n_delete=0, n_errors=int(not cancelled),
+                                       log=f"Clear interrupted ({type(exc).__name__}). Check Clear progress before resuming.")
                 raise
             finally:
                 self.busy = False
                 self.busy_since = None
                 self._op_task = None
+                self.busy_what = None
+                self.busy_pair = None
 
     # --- resolve activity titles (read-only backfill) ----------------------
     async def resolve_names(self, pair: str | None = None,
@@ -839,8 +863,12 @@ class Runner:
             self.busy_since = time.time()
             self._op_task = asyncio.current_task()
             run_id = None
+            self.busy_what = "repair"
+            self.busy_pair = pair
             try:
                 if execute:
+                    if clear_journal.blocked(self.db.path, pair, collection):
+                        raise ValueError("Resume Clear before repairing UIDs")
                     run_id = self.db.start_run("repair", pair, "manual", _now(),
                                                collection=collection)
                 res = await asyncio.wait_for(
@@ -853,9 +881,9 @@ class Runner:
                     self.db.finish_run(
                         run_id, status=status,
                         finished_at=_now(), rc=-1 if status == "failed" else 0,
-                        n_create=0, n_update=res["fixed"],
+                        n_create=0, n_update=res["fixed_now"],
                         n_delete=0, n_errors=len(res["errors"]),
-                        log=(f"Rewrote {res['fixed']} over-long UID(s) on "
+                        log=(f"Rewrote {res['fixed_now']} over-long UID(s) on "
                              f"{res['account']} (>{res['threshold']} chars).\n"
                              f"Checked: {res['processed']}; pending: {res['pending']}; "
                              f"conflicts: {res['conflicts']}. Status: {status}.\n"
@@ -878,6 +906,8 @@ class Runner:
                 self.busy = False
                 self.busy_since = None
                 self._op_task = None
+                self.busy_what = None
+                self.busy_pair = None
 
     # --- discover ----------------------------------------------------------
     async def discover(self, pair: str, list_all: bool = True) -> dict[str, Any]:

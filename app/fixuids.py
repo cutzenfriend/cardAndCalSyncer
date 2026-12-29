@@ -109,10 +109,15 @@ async def process(db, key, storage, threshold, execute, samples, budget):
     query = 'SELECT * FROM repair_items WHERE token=? AND collection=?'
     queued = db.execute(query + " AND status='queued' LIMIT ?", (*key, budget)).fetchall()
     scanned = []
+    missing = []
     for row in queued:
         href = row['href']
         try:
-            item, tag = await storage.get(href)
+            try:
+                item, tag = await storage.get(href)
+            except NotFoundError:
+                missing.append(href)
+                continue
             uid = item.uid or ''
             new = generate_href() if len(uid) > threshold else None
             if new and len(samples) < 8:
@@ -125,6 +130,12 @@ async def process(db, key, storage, threshold, execute, samples, budget):
         except Exception as exc:
             scanned.append((None, None, None, 'queued', None, None,
                             f'Read failed: {type(exc).__name__}', *key, href))
+    if missing:
+        present = {h async for h, _ in storage.list()}
+        for href in missing:
+            error = 'Read failed: NotFoundError' if href in present else None
+            scanned.append((None, None, None, 'queued' if error else 'checked',
+                            None, None, error, *key, href))
     with db:
         db.executemany("""UPDATE repair_items SET uid=?,digest=?,fingerprint=?,status=?,
             new_uid=?,expected=?,error=? WHERE token=? AND collection=? AND href=?""", scanned)
@@ -202,6 +213,7 @@ async def run_fix(store, pair_id: str, side: str, collection: str | None,
 
     configs = {}
     bindings = {}
+    legacy_ids = {}
     for mapping in pair['collections']:
         short = mapping[0]
         if collection and collection != short:
@@ -209,7 +221,8 @@ async def run_fix(store, pair_id: str, side: str, collection: str | None,
         delta = deltas.get(short, ({}, {}))[0 if side == 'a' else 1]
         conf = enrich.build_collection_config(acc_id, acc, svc, delta) if delta else None
         configs[short] = conf
-        mapping_id = digest(json.dumps([pair['a'], pair['b'], svc, mapping], sort_keys=True))
+        mapping_id = journal.mapping_id(pair, mapping[:3])
+        legacy_ids[short] = journal.mapping_id(pair, mapping)
         target = [(conf or {}).get(k) for k in ('type', 'url', 'username', 'collection')]
         bindings[short] = mapping_id + ':' + (digest(json.dumps(target)) if conf else '')
     if not bindings:
@@ -218,7 +231,10 @@ async def run_fix(store, pair_id: str, side: str, collection: str | None,
     samples = []
     budget = MAX_ITEMS
     with closing(journal.connect(db_path)) as db:
-        token = journal.start(db, pair_id, collection, side, threshold, execute, bindings, continuation)
+        token = journal.start(db, pair_id, collection, side, threshold, execute, bindings, continuation,
+                              legacy_ids=legacy_ids)
+        fixed_before = db.execute("SELECT count(*) FROM repair_items WHERE token=? AND status='fixed'",
+                                  (token,)).fetchone()[0]
         async with aiohttp.TCPConnector(limit_per_host=4) as conn:
             for short, conf in configs.items():
                 key = (token, short)
@@ -246,6 +262,7 @@ async def run_fix(store, pair_id: str, side: str, collection: str | None,
         """, (token, token)):
             (notes if conflict else errors).append(f'{short}: {msg}')
         totals = {k: sum(r[k] for r in rows) for k in ('count','fixed','processed','pending','conflicts')}
+        totals['fixed_now'] = totals['fixed'] - fixed_before
         # A lost DELETE reply can leave no long UID in the calendar. Still
         # expose outstanding work so the user can explicitly resume after restart.
         if not execute and complete:
