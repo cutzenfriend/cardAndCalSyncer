@@ -4,7 +4,7 @@ What changed in each release, and why it matters. Dates are the day the release
 was published. While CaCs is in beta the patch number moves for everything;
 nothing here promises a stable interface yet.
 
-## Unreleased
+## v0.1.2-beta — 2026-12-30
 
 ### Added
 
