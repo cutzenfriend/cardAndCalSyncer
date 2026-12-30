@@ -1,0 +1,49 @@
+name: Contact hotfix image
+on:
+  push:
+    branches: [hotfix/contact-duplication-loop]
+permissions:
+  contents: read
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build and verify isolated image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="cutzenfriend/cardandcalsyncer:contact-hotfix-${GITHUB_SHA:0:12}"
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
+          docker run --rm --network none -v "$PWD/tests:/tests:ro" -e PYTHONPATH=/app "$image" python -B -m unittest discover -s /tests -v
+          docker run --detach --name smoke --network none --tmpfs /data:uid=1000 --tmpfs /config:uid=1000 --tmpfs /logs:uid=1000 "$image"
+          trap 'docker logs smoke; docker rm -f smoke' EXIT
+          docker exec -i smoke python - <<'PY'
+          import time, urllib.request
+          for i in range(20):
+              try:
+                  with urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2) as r:
+                      if r.status == 200:
+                          print('Health: HTTP 200')
+                          break
+              except OSError:
+                  time.sleep(1)
+          else:
+              raise SystemExit('Health check failed')
+          PY
+          docker save "$image" | gzip -1 > cacs.tar.gz
+          sha256sum cacs.tar.gz | tee SHA256SUMS
+          echo "$image" | tee IMAGE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cacs-contact-hotfix-linux-amd64
+          path: |
+            cacs.tar.gz
+            SHA256SUMS
+            IMAGE
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
