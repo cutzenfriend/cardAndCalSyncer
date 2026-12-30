@@ -1,99 +1,26 @@
-> [!WARNING]
-> **CaCs writes to your live accounts.** A wrong sync direction, a bad mapping or
-> the repair tools can delete or overwrite events and contacts, and there is no
-> undo. Back up your data and test with a throwaway calendar or address book
-> before you point it at anything you care about.
-
 # CaCs · cardAndCalSyncer
 
-Self-hosted, bidirectional sync for **calendars and contacts** between arbitrary
-providers — a single Docker container with a **web UI**, an activity feed, logs
-and alerts. An open-source alternative to services like SyncGene, with no
-dependency on an external provider.
+CaCs syncs calendars and contacts between iCloud, Google and other CalDAV or
+CardDAV servers. Run one Docker container and use the web UI to map collections,
+choose one-way or two-way sync and review changes.
 
-Under the hood it runs [vdirsyncer](https://github.com/pimutils/vdirsyncer); a
-FastAPI service schedules the runs, generates the vdirsyncer configuration,
-parses its output into a SQLite DB and shows everything in the browser.
+[Install](#installation) · [Providers](#setting-up-providers) · [Duplicates](#reviewing-duplicate-contacts) · [Warnings](#warnings-and-limitations) · [Screenshots](#screenshots) · [v0.1.4-beta release notes](docs/releases/v0.1.4-beta.md) · [Changelog](CHANGELOG.md)
 
-## Features
+> [!WARNING]
+> **CaCs writes to live accounts.** A wrong direction, mapping or repair can
+> overwrite or delete data. Rolling back the container cannot undo provider
+> writes. Back up both sides and test with disposable collections first.
 
-- **Bidirectional or one-way** per pair (A→B / B→A, where the source side is kept read-only), any number of calendars/address books, mappable in the UI
-- Supported providers:
-  - **iCloud** (CalDAV/CardDAV, app-specific password → full write access)
-  - **Google** (Google's CalDAV & CardDAV APIs, OAuth2)
-  - **Microsoft / Outlook** and **any CalDAV/CardDAV server** (Nextcloud, Fastmail, mailbox.org, your own server …)
-- **Web UI** (port 8080): dashboard, activity (what/when/where/source→target), runs, live logs
-- **Installs on a phone.** Add it to the Home Screen and it opens without browser chrome, with its own icon and a tab bar within thumb reach. Light and dark follow the phone
-- **Fully configurable in the UI**: accounts, pairs, discovery, mappings, interval
-- **Login** with "stay signed in" and a guided first-time setup
-- **Alerts** via [Apprise](https://github.com/caronc/apprise) (email, ntfy, Telegram, Discord …):
-  each mapping reports its first failure and changes of cause immediately. Open
-  incidents survive restarts. Reminders repeat every six hours by default (set
-  the interval in Configuration), even for parked mappings. Only a confirmed
-  success on that mapping clears the incident. **Item-count drift** is separate.
-- **Automatic retry:** a transient or unknown sync failure gets one DEBUG sync
-  attempt. This is a real sync, not a read-only probe. Runs show both attempts,
-  combine reported changes and notify only on the final outcome.
-- **Item counts** (Dashboard → *Count now*): lists both sides of every mapping and shows the real stock
-  (e.g. `iCloud 412 vs Google 412 — in sync`, or `Δ +3`) plus totals per platform; written to the run log too.
-  Runs **once a day on its own** (hour configurable) and **alerts** when the two sides of a mapping
-  hold a different number of items — and once more when that is fixed
-- **Housekeeping** keeps `/data` and `/logs` bounded on their own: the rolling vdirsyncer log
-  rotates at a size you set, run history is capped, and the SQLite database is compacted so
-  deleted history is actually handed back to the disk. All of it under *Configuration → Housekeeping*,
-  with a *Clean up* button for right now
-- **Rejected credentials are not retried into a throttle.** When a server turns a mapping away with
-  a 401 or 403, that mapping is held back — 15 min, then 1 h, then 6 h, then parked — instead of
-  knocking every interval. This matters on iCloud: changing your Apple ID password revokes every
-  app-specific password, and an hour of failed sign-ins gets the account throttled, so iCloud then
-  refuses even a *corrected* password for a while. The Dashboard says which mapping and why, and
-  anything you start by hand ignores the hold, so a fixed password can be tested at once
-- **Healthcheck**, logs in `docker logs` and a file, bind mounts, non-root container
+## Installation
 
-Every release and what changed in it: [CHANGELOG.md](CHANGELOG.md).
-
-## Screenshots
-
-**Dashboard** — the last run, what has changed so far, and the real item count on both
-sides of every mapping, with the ones that drifted apart called out:
-
-![CaCs dashboard](docs/dashboard.png)
-
-**Activity feed** — every change with its action, calendar, source → target and the resolved item title:
-
-![CaCs activity feed](docs/activity.png)
-
-**Sync-pair editor** — map iCloud and Google calendars, pick direction and conflict resolution:
-
-![CaCs sync-pair configuration](docs/sync-pair.png)
-
-## Quick start
-
-The image is published on Docker Hub as
-[`cutzenfriend/cardandcalsyncer`](https://hub.docker.com/r/cutzenfriend/cardandcalsyncer).
-No `.env` file is needed — all settings live directly in the compose file.
-
-```sh
-# grab the compose file
-curl -O https://raw.githubusercontent.com/cutzenfriend/cardAndCalSyncer/main/docker-compose.yml
-
-# create the bind-mount directories (container runs as uid 1000)
-sudo mkdir -p /opt/docker-volumes/cacs/{config,data,logs}
-sudo chown -R 1000:1000 /opt/docker-volumes/cacs
-
-docker compose up -d
-```
-
-Then open **http://<host>:8080** → create an admin account during first-time
-setup → add accounts → create pairs → "Load collections" → map them →
-"Save pair". Done.
-
-### `docker-compose.yml`
+Use Docker Compose on Linux/amd64. Save this as `docker-compose.yml` in a new
+folder. It pins the [Docker Hub image](https://hub.docker.com/r/cutzenfriend/cardandcalsyncer)
+to `v0.1.4-beta`. No `.env` file is required.
 
 ```yaml
 services:
   cacs:
-    image: cutzenfriend/cardandcalsyncer:latest
+    image: cutzenfriend/cardandcalsyncer:v0.1.4-beta
     container_name: cacs
     restart: unless-stopped
     ports:
@@ -101,11 +28,6 @@ services:
     environment:
       SYNC_INTERVAL: "300"        # seconds, changeable in the UI
       LOG_LEVEL: "INFO"
-      # Optional admin bootstrap (otherwise first-time setup at /setup):
-      # ADMIN_USERNAME: "admin"
-      # ADMIN_PASSWORD: "change-me"
-      # Optional alerts (comma-separated Apprise URLs):
-      # APPRISE_URLS: "ntfy://ntfy.sh/my-topic"
     volumes:
       - /opt/docker-volumes/cacs/config:/config
       - /opt/docker-volumes/cacs/data:/data
@@ -117,7 +39,22 @@ services:
       retries: 3
 ```
 
-To update: `docker compose pull && docker compose up -d`.
+Create the bind mounts for the container user and start CaCs:
+
+```sh
+sudo install -d -o 1000 -g 1000 /opt/docker-volumes/cacs/config /opt/docker-volumes/cacs/data /opt/docker-volumes/cacs/logs
+docker compose up -d
+```
+
+1. Open `http://<host>:8080` on a trusted network and create the admin account.
+2. Add both accounts, create a pair and select **Load collections**. This only
+   discovers existing calendars and address books.
+3. Map the collections and check the direction before you select **Save pair**.
+   One-way sync keeps the source read-only. Check the first run for warnings.
+
+To upgrade, finish pending operations, back up `/data` and both providers,
+then change the image tag and run `docker compose pull && docker compose up -d`.
+Pulling alone keeps the pinned version.
 
 ## Setting up providers
 
@@ -128,7 +65,7 @@ To update: `docker compose pull && docker compose up -d`.
 | **Microsoft/Outlook** | Only if the account allows CalDAV/CardDAV — server URL + credentials. **Microsoft 365 / Graph is not supported** (vdirsyncer doesn't speak Graph) |
 | **CalDAV/CardDAV** (Nextcloud, Fastmail, your own server) | Server URL(s) + username/password (app password if applicable) |
 
-### Connecting Google (one click)
+### Connecting Google
 
 1. In the [Google Cloud Console](https://console.cloud.google.com), **enable the
    APIs vdirsyncer uses** (these are *not* the "Calendar API" / "People API"):
@@ -166,80 +103,78 @@ To update: `docker compose pull && docker compose up -d`.
 you put in Public base URL, the redirect completes automatically and you can skip
 the copy-paste.) The token is refreshed automatically afterwards — one-time step.
 
+## Reviewing duplicate contacts
+
+Sync matches contacts by UID, not by name. Installation does not merge cards.
+Two-way iCloud/Google sync [holds suspicious UID changes](docs/contact-guard.md).
+Check run warnings even after a successful sync. A hold does not fix duplicates.
+
+1. **Scan.** In **Duplicates**, select the linked address books. A scan does not
+   change remote contacts. One copy per book is usually a mirror. A one-way
+   backup is not a merge source.
+2. **Protect your own card.** Check it on your device because CardDAV may omit
+   the “Me” marker. For account email matches, protect one personal card per
+   affected book. Remove temporary identifying notes before rescanning.
+3. **Choose what to keep.** Pick a keeper per affected book and resolve field
+   conflicts. To link cards with different UIDs, check both UIDs in the preview
+   and confirm they belong to the same person. Each book keeps its original UID.
+   A shared name or email alone never creates a link.
+4. **Review the preview.** It lists the actual values the merge would add.
+   In v0.1.4-beta, harmless formatting differences in `EMAIL` and `TEL` no
+   longer add redundant entries. For example, `+1 202 555 0100` and
+   `+1-202-555-0100` count as one number with the same label. Different labels
+   such as `HOME` and `WORK` stay separate. CaCs never guesses a country code.
+5. **Confirm only after checking your provider backups.** Avoid editing cards
+   in other clients during cleanup. If interrupted, check the operation history
+   before resuming. Affected mappings stay on hold independently of the global
+   schedule. Do not clear the sync cache or downgrade while work is pending.
+   Review the next sync cycle.
+
+> [!IMPORTANT]
+> After a merge or restore, linked one-way mirrors keep their archived copies
+> but stop receiving edits for affected UIDs, **including keepers**.
+
+Protect `/data/backups/duplicates/` and downloaded ZIPs. They contain personal
+information and do not belong in public bug reports. Backups expire after 90 days
+by default unless pinned or unfinished. A ZIP does not replace the private
+journal and sync status. Keep a separate backup of `/data`.
+
 ## Interface
 
-| Page | Content |
-|---|---|
-| **Dashboard** | status, next run, totals, recent runs & activity, manual sync, pause, and **Item counts** — how many items each side of every mapping actually holds, with per-platform totals; the last result (manual or from the daily check) is shown on load |
-| **Activity** | each object: time · action (created/updated/deleted) · pair · **calendar name** · **source → target** · item (title + date when resolvable, else UID). Filter by action/pair/time window, clear the log, and **Resolve names** to backfill titles by matching UIDs against the calendars |
-| **Runs** | every sync/discover with counts, status, rc and the full log |
-| **Logs** | live tail of `vdirsyncer.log` |
-| **Configuration** | accounts, sync pairs, discovery/mappings, interval, alerts, login |
+- **Dashboard** shows recent runs, manual sync, pause and item counts. Use
+  **Count now** to compare both sides. Daily checks alert on count differences
+  and recovery. Equal counts do not guarantee identical content.
+- **Activity** lists changes by pair, collection and direction. Filter by action
+  or time and use **Resolve names** to look up missing titles.
+- **Runs** shows each sync or discovery attempt and its log. **Logs** streams
+  `vdirsyncer.log`.
+- **Configuration** manages accounts, pairs, schedules, login and alerts.
+  **Housekeeping** controls log rotation, run retention and database cleanup.
 
-### On a phone
+On iOS, use Safari → **Share → Add to Home Screen**. In Chrome, choose
+**Install app** where available. Serve CaCs over HTTPS for the offline page.
 
-The interface is one app, not a desktop page squeezed onto a phone. Below 680 px the five
-sections leave the top bar and become a tab bar at the bottom of the screen, tables stack
-into rows instead of scrolling sideways, controls grow to the 44 pt touch target, and
-everything keeps clear of the notch and the home indicator.
+### Failures and alerts
 
-To install it on an iPhone or iPad: open CaCs in Safari, tap **Share → Add to Home Screen**.
-It then launches like any other app, and signing in stays signed in — there is no address
-bar to sign in from again. Android and desktop Chrome offer the same through **Install app**.
+A transient or unknown failure triggers one DEBUG retry. **The retry is a real
+sync** and may write data. Runs shows both attempts and their combined changes.
+Alerts reflect the final outcome.
 
-Two things to know:
+After a 401 or 403, CaCs waits 15 minutes, then one hour, then six hours before
+parking the mapping. Check credentials before a manual run, which bypasses the
+hold. Changing your Apple ID password revokes app-specific passwords.
 
-- **Add to Home Screen works over plain `http://` on your LAN.** No certificate needed.
-- **Offline behaviour needs `https://`.** The service worker that caches the interface and
-  shows "cannot reach the server" instead of a browser error only runs on a secure page, so
-  it stays switched off until CaCs is served over HTTPS — behind a reverse proxy, say.
-  Everything else works either way.
+[Apprise](https://github.com/caronc/apprise) reports the first failure per
+mapping and changes in cause. Incidents survive restarts. Reminders repeat every
+six hours by default, even for parked mappings. Only a successful run for that
+mapping clears the incident. Item-count alerts are separate.
 
-The app icon is generated, not drawn by hand: `python3 tools/make-icons.py app/static/icons`
-re-renders every size from one script with no dependencies. Re-run it only if the mark or
-the accent colour changes; the PNGs it writes are committed.
-
-### Reviewing duplicate contacts
-
-Two-way iCloud / Google contact sync now [holds suspicious UID changes](docs/contact-guard.md)
-**before** they can turn a replacement into a delete and a new upload. A hold
-is not a cleanup: check the run warnings, even after a successful sync.
-
-1. Open **Duplicates**, select the linked address books and scan. Scanning does
-   not change remote contacts. A copy on each side is normally a mirror, not
-   a reason to delete one. A one-way backup is not a source for the merge.
-2. Compare the suggested cards. Check your personal card on the device and
-   protect it explicitly: not all providers expose the “Me” marker over CardDAV.
-   Choose a keeper for each affected book and resolve conflicting fields. For
-   matches to an account email, protect one personal card per affected book.
-   Remove temporary identifying notes before scanning again. When the two UIDs
-   differ, explicitly confirm that both cards belong to the same person. Review
-   both UIDs in the preview. The link keeps both originals under their native
-   UIDs; a shared name or email alone never creates a link.
-3. Review the proposed changes before confirming. Keep a separate provider
-   backup. The local operation archive contains personal information; restrict
-   access to `/data/backups/duplicates/` and any downloaded ZIPs. Do not send
-   them with public bug reports.
-4. Check the operation history before resuming interrupted work. Affected
-   mappings are held independently of the global schedule. Do not clear the
-   sync cache or switch to an older version while work is pending. Other
-   clients can still change cards, so avoid editing during cleanup.
-
-After a merge or restore, the affected UIDs (including keepers) are frozen on
-linked one-way contact mirrors. Their archived copies survive, but future edits
-to these UIDs will not propagate to the mirror. Backups expire after 90 days by
-default unless pinned or unfinished. A ZIP is not a full app snapshot: retain
-the private journal and sync status too.
-
-Installation does **not** start a cleanup. Review the first sync and the next
-cycle after a cleanup. A container rollback cannot reverse provider writes.
-
-## Notes & limitations
+## Warnings and limitations
 
 - **No true real-time** — iCloud CalDAV offers no push. CaCs polls on an
   interval (default 300 s, down to 30 s) and transfers only deltas via sync token.
 - **Initial sync / duplicates:** vdirsyncer matches by UID, not by name.
-  For contacts, use the review steps above. To rebuild a disposable mirror
+  For contacts, [review duplicates](#reviewing-duplicate-contacts). To rebuild a disposable mirror
   from a verified source, set the pair to **one-way (A→B)** and use
   **Configuration → pair → Clear B…** only if you intend to delete the target
   items permanently. Back up the target yourself first. Complete the preview
@@ -284,6 +219,21 @@ cycle after a cleanup. A container rollback cannot reverse provider writes.
 - **Secrets** live only in `/data/cacs.json` (0600) and are passed to the
   subprocess via environment variables — **never** in the generated `vdirsyncer.conf`.
 
+## Screenshots
+
+**Dashboard** — the last run, what has changed so far, and the real item count on both
+sides of every mapping, with the ones that drifted apart called out:
+
+![CaCs dashboard](docs/dashboard.png)
+
+**Activity feed** — every change with its action, calendar, source → target and the resolved item title:
+
+![CaCs activity feed](docs/activity.png)
+
+**Sync-pair editor** — map iCloud and Google calendars, pick direction and conflict resolution:
+
+![CaCs sync-pair configuration](docs/sync-pair.png)
+
 ## Environment variables
 
 Set these in the `environment:` block of your compose file (all optional):
@@ -299,6 +249,8 @@ Set these in the `environment:` block of your compose file (all optional):
 
 ## Architecture
 
+FastAPI schedules [vdirsyncer](https://github.com/pimutils/vdirsyncer) runs and stores activity in SQLite.
+
 ```
 ┌────────────────────────── cacs (1 container) ───────────────────────────┐
 │  FastAPI ──scheduler──▶ vdirsyncer (subprocess) ──CalDAV/CardDAV/API──▶  │
@@ -312,7 +264,7 @@ Set these in the `environment:` block of your compose file (all optional):
 ## Build from source
 
 ```sh
-git clone https://github.com/cutzenfriend/cardAndCalSyncer.git
+git clone --branch v0.1.4-beta https://github.com/cutzenfriend/cardAndCalSyncer.git
 cd cardAndCalSyncer
 docker build -t cacs:local .
 ```
@@ -320,7 +272,7 @@ docker build -t cacs:local .
 Maintainers: publish only the tested Linux/amd64 archive via **Promote tested
 Docker image** on the current tagged `main` commit. Verify the versioned image
 before separately approving promotion of its registry manifest to `latest`.
-See the [release checklist](docs/releases/v0.1.3-beta.md).
+See the [release checklist](docs/releases/v0.1.4-beta.md).
 
 ## License
 

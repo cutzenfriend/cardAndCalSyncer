@@ -9,6 +9,9 @@ from contact_guard import digest
 from dup_cards import require, parse, describe, groups
 
 
+MERGE_PREVIEW_VERSION = 1
+
+
 def version(c):
     if c is None or c['raw'] is None:
         return None
@@ -163,7 +166,8 @@ async def execute(service,action,job,binding,local,rows,books,inventory):
         await verify_missing(payload, rows, books)
         check(payload,rows,progress)
     else:
-        require(job['status']=='preview' and action==job['kind'] and 0<=time.time()-job['created']<900,
+        require(job['status']=='preview' and action==job['kind'] and 0<=time.time()-job['created']<900
+                and (action!='apply' or payload.get('preview_version') == MERGE_PREVIEW_VERSION),
                 'Preview expired or already used.')
         check(payload,rows,progress)
         if action=='apply':

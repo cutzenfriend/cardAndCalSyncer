@@ -212,7 +212,58 @@ def fold(line):
     return '\r\n '.join(parts)
 
 
-def merge(keeper, members, choices):
+def endpoint(line, version):
+    """Compare only plain contact fields. Opaque parameters stay byte-exact."""
+    header, _, value = line.partition(':')
+    name, *params = header.upper().split(';')
+    if name not in ('EMAIL', 'TEL'):
+        return None
+    types = set()
+    for param in params:
+        if param == 'VALUE=URI' and name == 'TEL' and value.lower().startswith('tel:'):
+            continue
+        if param == 'VALUE=TEXT':
+            continue
+        match = re.fullmatch(r'TYPE=("?)([A-Z0-9-]+(?:,[A-Z0-9-]+)*)\1', param)
+        if not match:
+            return None
+        types.update(match[2].split(','))
+    if name == 'TEL':
+        # RFC 2426 §3.3.1: only vCard 3.0 implies VOICE when TYPE is absent.
+        if not types and version == '3.0':
+            types.add('VOICE')
+        # Only visual separators. Keep national prefixes, extensions, pauses
+        # and URI parameters distinct; never infer a calling region.
+        number = re.sub(r'[ ().-]', '', value.lower().removeprefix('tel:'))
+        if re.fullmatch(r'\+?[0-9]{7,15}', number):
+            return (name, number), types
+        return None
+    local, _, domain = value.partition('@')
+    if not local or not re.fullmatch(r'[A-Za-z0-9.-]+', domain) or re.search(r'\s', local):
+        return None
+    return (name, local, domain.lower()), types - {'INTERNET'}
+
+
+def simple_endpoints(card):
+    version = card['fields']['VERSION'][0]
+    for key, _, line, group in parse(card['raw']):
+        if not group and key in ('EMAIL', 'TEL') and (field := endpoint(line, version)):
+            yield field
+
+
+def merge(keeper, members, choices, main):
+    # Each keeper owns its representation. A less specific provider copy
+    # must not make us append the other survivor's labels as a second address.
+    existing = {key for key, _ in simple_endpoints(keeper)}
+    covered = defaultdict(list)
+    for card in main:
+        for key, types in simple_endpoints(card):
+            if key in existing:
+                covered[key].append(types)
+    available = defaultdict(set)
+    for card in members:
+        for key, types in simple_endpoints(card):
+            available[key].add(frozenset(types))
     options = dict(property_options(members))
     require(set(choices) == set(options) and all(
         v in options[k] for k, v in choices.items()), 'Choose each conflicting value.')
@@ -220,6 +271,7 @@ def merge(keeper, members, choices):
     lines = ['BEGIN:VCARD']
     seen, used, singles = set(), set(), set()
     for card in [keeper] + [m for m in members if m != keeper]:
+        version = card['fields']['VERSION'][0]
         bundles = defaultdict(list)
         for index,(key,value,line,group) in enumerate(parse(card['raw'])):
             if key in LOCAL:
@@ -236,6 +288,12 @@ def merge(keeper, members, choices):
                 singles.add(key)
             bundles[group or index].append(line.split('.',1)[1] if group else line)
         for group, bundle in bundles.items():
+            if card != keeper and isinstance(group, int) and (field := endpoint(bundle[0], version)):
+                key, types = field
+                if (any(types <= known for known in covered[key]) or
+                        any(types < richer for richer in available[key])):
+                    continue
+                covered[key].append(types)
             signature = tuple(sorted(bundle))
             if signature in seen:
                 continue
@@ -274,7 +332,7 @@ def plan(group, members, keepers, choices, confirm_protected=False, confirm_link
         require(confirm_link is True and set(keepers) == {'icloud', 'google'},
                 'Confirm linking the selected keeper UIDs first.')
     require_compatible([parse(c['raw']) for c in members])
-    after = {c['id']:merge(c,members,choices) if c in main else None for c in members}
+    after = {c['id']:merge(c,members,choices,main) if c in main else None for c in members}
     # Distinct lines from different copies can claim the same property identity.
     for c in main:
         pid_context(parse(after[c['id']]))
