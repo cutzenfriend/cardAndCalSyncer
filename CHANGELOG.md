@@ -4,7 +4,7 @@ What changed in each release, and why it matters. Dates are the day the release
 was published. While CaCs is in beta the patch number moves for everything;
 nothing here promises a stable interface yet.
 
-## Unreleased — v0.1.7-beta
+## v0.1.7-beta — 2026-12-30
 
 - Keep other contacts syncing when an ordinary contact changes without a new
   ETag in Keep local mode. Refresh stale hashes without provider writes only
