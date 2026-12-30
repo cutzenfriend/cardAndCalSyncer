@@ -17,39 +17,54 @@ def digest(*values):
     return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
 
-def replacements(a, b, actions, recent, kinds):
-    """Find a disappearing identity paired with an apparent new card.
+def inventory(a, b, kinds):
+    # Snapshot before rollback: the planner may produce no action at all for
+    # a reused UID, or Update / ResolveConflict rather than Upload.
+    status = a.status.parent
+    previous, current = list(status.iter_old()), list(status.iter_new())
+    result = []
+    for side, kind in zip((a, b), kinds):
+        old = {uid: m for uid in previous if (m := side.status.get(uid))}
+        new = {uid: m for uid in current if (m := side.status.get_new(uid))}
+        result.append((kind, old, new, side))
+    return result
 
-    Compare resources *within* a provider, never compare hrefs across providers.
-    vdirsyncer hashes the normalized card without UID and revision metadata.
-    """
+
+def candidate(old, uid, meta):
+    # A provider may reuse another card's UID. An unchanged card, however,
+    # must not be held just because a duplicate was removed alongside it.
+    prior = old.get(uid)
+    return not prior or prior.href != meta.href or prior.hash != meta.hash
+
+
+def replacements(books, recent):
     blocked = set()
-    for source, other, kind in ((a, b, kinds[0]), (b, a, kinds[1])):
-        missing = {}
-        for action in actions:
-            uid = action.ident
-            if isinstance(action, (engine.Delete, engine.Upload)):
-                old = source.status.get(uid)
-                if old and not source.status.get_new(uid) and other.status.get_new(uid):
-                    missing[uid] = old
-        if not missing:
-            continue
-        by_href, by_hash, by_title = {}, {}, {}
-        for action in actions:
-            if not isinstance(action, engine.Upload) or action.dest is not other:
+    for index, (kind, old, new, side) in enumerate(books):
+        _, peer_old, peer_new, _ = books[1 - index]
+        owners = {m.href: uid for uid, m in old.items() if m.href}
+        current_hrefs = {m.href for m in new.values() if m.href}
+        by_hash, by_title = {}, {}
+        for uid, meta in new.items():
+            previous = owners.get(meta.href)
+            if previous is not None and previous != uid:
+                blocked.update((previous, uid))
+            if not candidate(old, uid, meta):
                 continue
-            new = source.status.get_new(action.ident)
-            if new.href:
-                by_href[new.href] = {action.ident}
-            by_hash.setdefault(new.hash, set()).add(action.ident)
-            title, _ = parse_item(action.item.raw)
-            if title:
-                by_title.setdefault(title, set()).add(action.ident)
-        for uid, old in missing.items():
-            # Prefer the same resource over matching content or activity hints.
-            # A matching name alone is never sufficient: the exact old UID must
-            # have just been uploaded and now be missing on that side.
-            matches = by_href.get(old.href) or by_hash.get(old.hash)
+            by_hash.setdefault(meta.hash, set()).add(uid)
+            if recent:
+                title, _ = parse_item(side.get_item_cache(uid).raw)
+                if title:
+                    by_title.setdefault(title, set()).add(uid)
+        for uid in old.keys() - new.keys():
+            if old[uid].href in current_hrefs:
+                continue
+            matches = set(by_hash.get(old[uid].hash, ()))
+            # vdirsyncer 0.20.0 updates the destination etag but may retain
+            # its pre-update hash. Also check the unchanged peer snapshot.
+            before, after = peer_old.get(uid), peer_new.get(uid)
+            # A fresh ETag alone does not mean the card's content changed.
+            if before and after and before.hash == after.hash:
+                matches.update(by_hash.get(after.hash, ()))
             if not matches and recent:
                 matches = {ident for title, ids in by_title.items()
                            if digest(kind, uid, title) in recent for ident in ids}
@@ -57,6 +72,32 @@ def replacements(a, b, actions, recent, kinds):
                 blocked.add(uid)
                 blocked.update(matches)
     return blocked
+
+
+def quarantine(books, saved, blocked):
+    # Rollback removes the replacement from vdirsyncer's status. Remember
+    # provider-local resource and content fingerprints independently of it.
+    for kind, old, new, _ in books:
+        for uid, meta in new.items():
+            if digest(uid) in saved or (meta.href and digest(kind, "href", meta.href) in saved):
+                blocked.add(uid)
+        present = {meta.hash for uid, meta in new.items() if uid in blocked}
+        for uid, meta in new.items():
+            if not candidate(old, uid, meta):
+                continue
+            value = meta.hash
+            if value not in present and digest(kind, "content", value) in saved:
+                blocked.add(uid)
+
+    keys = {digest(uid) for uid in blocked}
+    for kind, old, new, _ in books:
+        for records in (old, new):
+            for uid in blocked.intersection(records):
+                meta = records[uid]
+                if meta.href:
+                    keys.add(digest(kind, "href", meta.href))
+                keys.add(digest(kind, "content", meta.hash))
+    return keys
 
 
 def command(cfg, pair, collection, db, env, root):
@@ -95,8 +136,9 @@ def protect(path=None, recent=None, kinds=("icloud", "google")):
 
     def plan(a, b):
         actions = list(original(a, b))
-        blocked = replacements(a, b, actions, recent or set(), kinds)
-        keys = {digest(uid) for uid in blocked}
+        books = inventory(a, b, kinds)
+        blocked = replacements(books, recent or set())
+        keys = quarantine(books, saved, blocked)
         if path and keys - saved:
             saved.update(keys)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -108,13 +150,10 @@ def protect(path=None, recent=None, kinds=("icloud", "google")):
             os.replace(tmp, path)
             print("warning: New contact UID loop detected; affected cards held for review.",
                   file=sys.stderr, flush=True)
-        held.update(blocked)
-        held.update(act.ident for act in actions if digest(act.ident) in saved)
-        for action in actions:
-            if action.ident in held:
-                action.rollback(a, b)
-            else:
-                yield action
+        held.update(action.ident for action in actions if action.ident in blocked)
+        for uid in blocked:
+            a.status.parent.rollback(uid)
+        yield from (action for action in actions if action.ident not in held)
 
     engine._get_actions = plan
     try:
