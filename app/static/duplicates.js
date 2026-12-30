@@ -39,17 +39,23 @@
       $('workspace').inert = false;
     }
   }
-  function confirmPlan(action, title, {token, summary, changes}) {
+  function discardPlan() {
+    $('plan').close();
+    $('plan').replaceChildren();
+  }
+  $('plan').oncancel = discardPlan;
+  function confirmPlan(action, title, {token, summary, changes}, target = {}) {
     const dialog = $('plan');
     const heading = node('h2', title + ' preview');
     heading.id = 'plan-title';
     const list = node('ul');
     changes.forEach(change => list.append(node('li', change)));
     const controls = node('div', null, 'dup-row');
-    controls.append(button('Cancel', () => dialog.close()), button('Confirm ' + title.toLowerCase(), () => {
-      dialog.close();
+    controls.append(button('Cancel', discardPlan), button('Confirm ' + title.toLowerCase(), () => {
+      discardPlan();
       run(async () => {
         reset();
+        if (action === 'release') return (await post(action, {...target, token, confirm:true})).summary;
         try {
           const result = await post(action, {token, confirm:true});
           return refreshAfter(result.message);
@@ -150,9 +156,12 @@
   let groups = [], page = 0;
   const scope = () => JSON.parse($('book').selectedOptions[0].dataset.scope);
   function reset() {
+    discardPlan();
     groups = [];
     page = 0;
     $('results').hidden = true;
+    $('held-links').hidden = true;
+    $('links').replaceChildren();
     $('query').value = '';
     $('review').replaceChildren();
     $('groups').replaceChildren();
@@ -164,9 +173,37 @@
       await scan();
     });
   }
+  function previewRelease(link) {
+    run(async () => {
+      const target = {...scope(), id:link.id};
+      const plan = await post('release_preview', target);
+      if (typeof plan.token !== 'string' || !/^[0-9a-f]{64}$/.test(plan.token) ||
+          typeof plan.summary !== 'string' || !Array.isArray(plan.changes) ||
+          !plan.changes.every(change => typeof change === 'string')) {
+        throw Error('Invalid release preview. Scan again.');
+      }
+      plan.changes.unshift(`${link.label} · iCloud UID: ${link.icloud_uid} · Google UID: ${link.google_uid}`);
+      confirmPlan('release', 'Release', plan, target);
+    });
+  }
+  function heldLink(link) {
+    const box = node('article');
+    box.append(node('h3', link.label), node('div', 'iCloud UID: ' + link.icloud_uid),
+      node('div', 'Google UID: ' + link.google_uid));
+    if (link.can_release !== true || link.differences.length) {
+      box.append(node('p', 'Release blocked. Resolve any differences in the address books and scan again.'));
+      for (const difference of link.differences) box.append(node('div', difference));
+    } else {
+      box.append(button('Preview release', () => previewRelease(link), 'small'));
+    }
+    return box;
+  }
   async function scan(focus) {
     const data = await post('scan', scope());
     groups = data.groups;
+    const links = data.held_links || [];
+    $('links').replaceChildren(...links.map(heldLink));
+    $('held-links').hidden = !links.length;
     $('backups').textContent = data.backups.length ? 'Backup destinations: ' + data.backups.join(', ') : '';
     $('results').hidden = false;
     renderList(focus);

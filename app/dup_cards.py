@@ -177,14 +177,22 @@ def display(key, value):
     return value
 
 
+def choice_key(field, version):
+    from card_compare import field_key
+    # A grouped single may have companion labels; do not detach it from them.
+    return field[2] if field[3] else field_key(field, version)
+
+
 def property_options(members):
     options = defaultdict(dict)
     for c in members:
-        for key, value, line, _ in parse(c['raw']):
+        version = next(iter(c['fields'].get('VERSION', [])), '')
+        for field in parse(c['raw']):
+            key, value, line, _ = field
             if key in SINGLE and value.strip(' ;'):
                 # Preserve simple choices, but include parameters and group names when present.
                 label = display(key, value if line == key + ':' + value else line)
-                options[key][line] = label
+                options[key].setdefault(choice_key(field, version), label)
     for key, lines in options.items():
         if len(lines) < 2:
             continue
@@ -215,6 +223,8 @@ def fold(line):
 def endpoint(line, version):
     """Compare only plain contact fields. Opaque parameters stay byte-exact."""
     header, _, value = line.partition(':')
+    if not header.isascii():  # Unicode uppercasing can collapse distinct type tokens.
+        return None
     name, *params = header.upper().split(';')
     if name not in ('EMAIL', 'TEL'):
         return None
@@ -238,6 +248,10 @@ def endpoint(line, version):
         if re.fullmatch(r'\+?[0-9]{7,15}', number):
             return (name, number), types
         return None
+    # Unknown types may specify another protocol (e.g. X400). Keep the line
+    # exact, outside both INTERNET normalization and subset-based merging.
+    if not types <= {'INTERNET', 'HOME', 'WORK', 'PREF'}:
+        return None
     local, _, domain = value.partition('@')
     if not local or not re.fullmatch(r'[A-Za-z0-9.-]+', domain) or re.search(r'\s', local):
         return None
@@ -252,6 +266,7 @@ def simple_endpoints(card):
 
 
 def merge(keeper, members, choices, main):
+    from card_compare import field_key
     # Each keeper owns its representation. A less specific provider copy
     # must not make us append the other survivor's labels as a second address.
     existing = {key for key, _ in simple_endpoints(keeper)}
@@ -273,28 +288,32 @@ def merge(keeper, members, choices, main):
     for card in [keeper] + [m for m in members if m != keeper]:
         version = card['fields']['VERSION'][0]
         bundles = defaultdict(list)
-        for index,(key,value,line,group) in enumerate(parse(card['raw'])):
+        for index, field in enumerate(parse(card['raw'])):
+            key, value, line, group = field
             if key in LOCAL:
                 if card == keeper:
                     lines.append(line)
                 continue
             if key in SINGLE and (not value.strip(' ;') or key in singles or
-                                  (key in selected and selected[key] != line)):
+                                  (key in selected and selected[key] != choice_key(field, version))):
                 if key == 'N' and card == keeper and not value.strip(' ;') and not any(
                         v.strip(' ;') for m in members for v in m['fields'].get('N',[])):
                     lines.append(line)
                 continue
             if key in SINGLE:
                 singles.add(key)
-            bundles[group or index].append(line.split('.',1)[1] if group else line)
-        for group, bundle in bundles.items():
+            bundles[group or index].append(field)
+        for group, fields in bundles.items():
+            bundle = [line.split('.', 1)[1] if prefix else line for _, _, line, prefix in fields]
             if card != keeper and isinstance(group, int) and (field := endpoint(bundle[0], version)):
                 key, types = field
                 if (any(types <= known for known in covered[key]) or
                         any(types < richer for richer in available[key])):
                     continue
                 covered[key].append(types)
-            signature = tuple(sorted(bundle))
+            # Compare whole groups, including labels and repeated fields. Emit
+            # the original keeper lines, never the canonical comparison keys.
+            signature = frozenset(Counter(field_key(f, version) for f in fields).items())
             if signature in seen:
                 continue
             seen.add(signature)

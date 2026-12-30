@@ -212,9 +212,17 @@ class Service(Journal):
                 local = Local(cfg,scope)
                 if action in ('scan', 'preview'):
                     links = local.links()
+                if action in ('release_preview', 'release'):
+                    from link_review import review
+                    return review(self, local, rows, targets, binding, action, data)
                 if action == 'scan':
+                    from link_review import held_links, missing_endpoint
                     self.prune()
-                    return dict(groups=[g for g,_ in groups(rows, links)],
+                    held = [entry for entry, _ in held_links(self, local, links, rows, targets)]
+                    # Show the broken link without offering incomplete merge groups.
+                    incomplete = held and missing_endpoint(links, rows)
+                    return dict(held_links=held,
+                                groups=[] if incomplete else [g for g,_ in groups(rows, links)],
                                 backups=[f'{p} / {c}' for p,c in targets[1:]])
                 if action == 'restore_preview':
                     return restore_plan(self,scope,data,binding,local,rows)

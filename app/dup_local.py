@@ -168,6 +168,38 @@ class Local:
             result['links'] = links
         return result
 
+    def review_status(self, db):
+        require(not db.execute('SELECT 1 FROM new_status LIMIT 1').fetchone(),
+                'Mapping status is busy.')
+        return {r[0]: r for r in db.execute('SELECT * FROM status ORDER BY ident')}
+
+    def guard_revision(self):
+        stamp = self.guard.stat()
+        return stamp.st_ino, stamp.st_ctime_ns
+
+    def release_link(self, uid, endpoints, status, links, guard, keys, revision):
+        def unchanged():
+            return (self.links() == links and load_guard(self.guard) == guard
+                    and self.guard_revision() == revision)
+
+        # Only the canonical planner row may change. A failure before the final
+        # guard replacement keeps both physical contacts under review.
+        records = [{uid: c} for c in endpoints]
+        row = (uid, *(c['href'] for c in endpoints), *(Item(c['raw']).hash for c in endpoints),
+               *(c['etag'] for c in endpoints))
+        validate(records, [row])
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            require(self.review_status(db) == status and unchanged(), 'Mapping changed. Scan again.')
+            changed = db.execute('UPDATE status SET hash_a=?,hash_b=?,etag_a=?,etag_b=? WHERE ident=?',
+                                 (*row[3:], uid))
+            require(changed.rowcount == 1 and self.review_status(db) == {**status, uid: row},
+                    'Status validation failed.')
+        require(unchanged(), 'Contact hold changed. Scan again.')
+        # Content fingerprints can belong to other contacts. Never clear them.
+        remaining = sorted(guard - keys)
+        atomic(self.guard, json.dumps(remaining).encode() if remaining else None)
+
     def reconcile(self,payload,rows):
         before = payload['before']
         uids = {c['uid'] for c in before} | set(payload.get('link_scope', []))

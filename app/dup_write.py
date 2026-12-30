@@ -9,7 +9,7 @@ from contact_guard import digest
 from dup_cards import require, parse, describe, groups
 
 
-MERGE_PREVIEW_VERSION = 1
+MERGE_PREVIEW_VERSION = 2
 
 
 def version(c):

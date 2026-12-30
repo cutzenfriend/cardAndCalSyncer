@@ -20,6 +20,11 @@
         <button class="btn primary" id="scan">Scan</button>
       </div>
       {% else %}No address books available. Check your contact pairs in Configuration.{% endif %}
+      <section id="held-links" hidden>
+        <h2>Held UID links</h2>
+        <p>Release changes only the local sync state. It does not modify contacts or update mirrors.</p>
+        <div id="links"></div>
+      </section>
       <div id="results" hidden>
         <p id="backups"></p>
         <label>Search groups<input type="search" id="query" placeholder="Name, email or phone"></label>

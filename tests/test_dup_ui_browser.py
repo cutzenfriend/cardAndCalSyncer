@@ -61,6 +61,60 @@ class DuplicateBrowser(unittest.TestCase):
     def button(self, name):
         return self.page.get_by_role('button', name=name, exact=True)
 
+    def scan_held(self):
+        link = dict(id='a'*64, label='Alex <img>', icloud_uid='apple-1', google_uid='google-2',
+                    differences=[], can_release=True)
+        self.responses['scan'].update(groups=[], held_links=[link,
+            dict(link, id='b'*64, label='Blocked', differences=['Phone differs']),
+            dict(link, id='c'*64, label='Unavailable', can_release=False)])
+        self.button('Scan').click()
+        self.page.get_by_text('No duplicates found.').wait_for()
+
+    def test_held_links_without_duplicates(self):
+        self.scan_held()
+        held = self.page.locator('#held-links')
+        self.assertTrue(held.is_visible())
+        for text in ('Held UID links', 'Alex <img>', 'apple-1', 'google-2', 'Phone differs',
+                     'local sync state', 'contacts', 'mirrors'):
+            self.assertIn(text, held.inner_text())
+        self.assertEqual(held.locator('img').count(), 0)
+        self.assertEqual(held.locator('button:enabled').count(), 1)
+        self.responses['scan'] = {'detail': 'Disconnected'}
+        self.button('Scan').click()
+        self.page.get_by_text('Disconnected').wait_for()
+        self.assertFalse(held.is_visible())
+
+    def test_held_release_requires_fresh_individual_preview(self):
+        self.scan_held()
+        plan = dict(summary='Review Alex', changes=['Reset baseline'], token='d'*64)
+        self.responses.update(release_preview=plan, release=dict(summary='Hold released'))
+        target = dict(**SCOPE, id='a'*64)
+        self.button('Preview release').click()
+        dialog = self.page.locator('#plan')
+        dialog.wait_for()
+        self.assertEqual(self.calls[-1], ('release_preview', target))
+        for text in ('Review Alex', 'Reset baseline', 'apple-1', 'google-2'):
+            self.assertIn(text, dialog.inner_text())
+        self.button('Cancel').click()
+        self.assertNotIn('release', dict(self.calls))
+        self.assertEqual(dialog.locator('button').count(), 0)
+        plan['token'] = 'e'*64
+        self.button('Preview release').click()
+        self.button('Confirm release').click()
+        self.page.get_by_text('Hold released').wait_for()
+        self.assertEqual(self.calls[-1], ('release', dict(**target, token='e'*64, confirm=True)))
+        self.assertFalse(self.page.locator('#held-links').is_visible())
+        self.assertEqual(dialog.locator('button').count(), 0)
+
+    def test_held_invalid_preview_cannot_be_confirmed(self):
+        self.scan_held()
+        self.responses['release_preview'] = dict(summary='Review', changes=[], token='A'*64)
+        self.button('Preview release').click()
+        self.page.wait_for_function("!document.querySelector('#workspace').inert")
+        self.assertFalse(self.page.locator('#plan').is_visible())
+        self.assertIn('Invalid', self.page.locator('#notice').inner_text())
+        self.assertNotIn('release', dict(self.calls))
+
     def test_scan_review_confirm(self):
         p = self.page
         self.button('Scan').click()
