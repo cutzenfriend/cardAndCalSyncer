@@ -18,3 +18,5 @@
   #duplicates .dup-grid { grid-template-columns:minmax(0,1fr); gap:10px; }
   #groups { max-height:190px; overflow:auto; margin-bottom:10px; }
 }
+#duplicates .chk[hidden] { display:none; }
+#duplicates .dup-options { position:relative; max-height:50vh; overflow:auto; }

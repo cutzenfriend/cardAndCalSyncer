@@ -716,6 +716,9 @@ async def api_save_account(request: Request, _: str = Depends(require_api)):
             continue
         if (identity_changed or old.get("name") != acc.get("name")) and _clear_open(pid):
             raise HTTPException(409, "Finish Clear before changing this account")
+        from dup_local import has_links
+        if identity_changed and has_links(cfg, pid):
+            raise HTTPException(409, 'Cannot change accounts with linked contacts')
         if identity_changed and _repair_open(pid):
             raise HTTPException(409, "Finish UID repair before changing this account")
     accounts[acc_id] = acc
@@ -780,6 +783,7 @@ async def api_save_pair(request: Request, _: str = Depends(require_api)):
         "collections": collections,
         "labels": body.get("labels", pairs.get(pid, {}).get("labels", {})),
     }
+    _check_linked_pair(pid, updated)
     if pid in pairs and _repair_open(pid):
         if _pair_binding(updated) != _pair_binding(pairs[pid]):
             raise HTTPException(409, "Finish UID repair before changing this pair's targets")
@@ -797,9 +801,18 @@ async def api_save_pair(request: Request, _: str = Depends(require_api)):
     return {"ok": True, "id": pid, "config": store.public_view()}
 
 
+def _check_linked_pair(pid, updated):
+    from dup_local import check_pair
+    try:
+        check_pair(store.get(), pid, updated)
+    except ValueError as exc:
+        raise HTTPException(409, 'Check linked contact mappings before changing pairs') from exc
+
+
 @app.delete("/api/pairs/{pair_id}")
 async def api_del_pair(pair_id: str, _: str = Depends(require_api)):
     runner.duplicates.check_config(pid=pair_id)
+    _check_linked_pair(pair_id, None)
     if _clear_open(pair_id):
         raise HTTPException(409, "Finish Clear before removing this pair")
     if _repair_open(pair_id):

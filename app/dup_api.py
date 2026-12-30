@@ -75,6 +75,11 @@ class Maintenance:
             if self.active:
                 raise ValueError()
             if self.service is None and not (Path(self.runner.db.path).parent / 'backups' / 'duplicates').exists():
+                from dup_local import active_links
+                cfg = self.runner.store.get()
+                if any(any(active_links(cfg, pid)) for pid, pair in cfg['pairs'].items()
+                       if account in (pair.get('a'), pair.get('b'))):
+                    raise ValueError('Missing duplicate journal for linked contacts')
                 return
             service = self.backend()
             snapshot = service.google_bindings(self.runner.store.get(), account)

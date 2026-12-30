@@ -4,6 +4,18 @@ What changed in each release, and why it matters. Dates are the day the release
 was published. While CaCs is in beta the patch number moves for everything;
 nothing here promises a stable interface yet.
 
+## Unreleased
+
+- Link explicitly confirmed iCloud and Google contact keepers with different
+  UIDs. Keep each provider’s original identity across subsequent syncs. Include
+  links in duplicate maintenance backups, previews and recovery checks.
+- Stop sync if a linked identity is missing or ambiguous. Block destructive
+  maintenance and address book reassignment while links are active.
+- Attribute activity and resolved titles to the mapping that ran rather than
+  guessing from a shared storage name. Thanks to @heykea for the contribution
+  in [#2](https://github.com/cutzenfriend/cardAndCalSyncer/pull/2) addressing
+  [#1](https://github.com/cutzenfriend/cardAndCalSyncer/issues/1).
+
 ## v0.1.2-beta — 2026-12-30
 
 ### Added

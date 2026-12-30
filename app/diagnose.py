@@ -58,6 +58,9 @@ def probe_hold(cfg, pair_id, collection):
     mappings = [m for m in pair.get('collections', []) if m[0] == collection]
     if len(mappings) != 1:
         return 'Missing or ambiguous contact mapping'
+    from dup_local import has_links
+    if has_links(cfg, pair_id, collection):
+        return 'Linked contacts present; upload probes disabled'
     for pid, mapping in [(pair_id, mappings[0]), *linked_mappings(cfg, pair_id, collection)]:
         path = contact_guard.guard_path(confgen.STATUS_PATH, pid, cfg['pairs'][pid], mapping)
         if path.exists():

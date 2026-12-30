@@ -137,47 +137,64 @@ class ConfigStore:
     def account(self, acc_id: str) -> dict[str, Any] | None:
         return self.get()["accounts"].get(acc_id)
 
-    def pair_storages(self, pair: dict[str, Any]) -> tuple[str, str]:
+    @staticmethod
+    def pair_storages(pair: dict[str, Any]) -> tuple[str, str]:
         svc = pair.get("service", "calendar")
         return storage_name(pair["a"], svc), storage_name(pair["b"], svc)
 
     def resolve_dest(self, dest_storage: str, collection: str | None = None) -> dict[str, Any] | None:
-        """From an activity's destination storage + collection, derive pair, the
-        mapping short name and source/target account.
-
-        vdirsyncer logs the *resolved* collection id (e.g. the iCloud calendar
-        UUID), not our mapping short. We map it back to the short via the pair's
-        collections so the status/cache lookups (keyed by short) and the stored
-        display label line up.
+        """Resolve logs without run context. A storage identifies account +
+        service, not a pair. Rank destination IDs above shorts across *all*
+        pairs and only fall back to storage alone when it is unambiguous.
         """
         cfg = self.get()
-        accs = cfg["accounts"]
+        exact, aliases, fallback = [], [], []
         for pid, p in cfg["pairs"].items():
             sa, sb = self.pair_storages(p)
             if dest_storage == sa:
-                dst, src, side_idx = p["a"], p["b"], 1   # collection id at index 1
+                side_idx = 1
             elif dest_storage == sb:
-                dst, src, side_idx = p["b"], p["a"], 2   # collection id at index 2
+                side_idx = 2
             else:
                 continue
-            labels = p.get("labels", {}) or {}
-            short = None
-            if collection is not None:
-                for c in p.get("collections", []):
-                    if len(c) > side_idx and c[side_idx] == collection:
-                        short = c[0]
-                        break
-                if short is None and collection in labels:
-                    short = collection           # already a short
-            short = short or collection
-            return {
-                "pair": p.get("name") or pid,
-                "pair_id": pid,
-                "collection_short": short,
-                "collection_label": labels.get(short) or short,
-                "dst_name": accs.get(dst, {}).get("name", dst),
-                "dst_kind": accs.get(dst, {}).get("kind", "caldav"),
-                "src_name": accs.get(src, {}).get("name", src),
-                "src_kind": accs.get(src, {}).get("kind", "caldav"),
-            }
-        return None
+            fallback.append((pid, side_idx, collection))
+            if not collection:
+                continue
+            mappings = p.get("collections", [])
+            labels = p.get("labels") or {}
+            for c in mappings:
+                if len(c) > side_idx and c[side_idx] == collection:
+                    exact.append((pid, side_idx, c[0]))
+            shorts = {short for short, label in labels.items() if label == collection}
+            if collection in labels or any(c and c[0] == collection for c in mappings):
+                shorts.add(collection)
+            aliases.extend((pid, side_idx, short) for short in shorts)
+
+        matches = exact or aliases or fallback
+        if len(matches) != 1:
+            return None
+        return self._activity_info(cfg, *matches[0])
+
+    @classmethod
+    def activity_destinations(cls, cfg: dict[str, Any], pid: str,
+                              short: str) -> dict[str, dict[str, Any]]:
+        """Use the exact sync config snapshot; only direction comes from the log."""
+        return {storage: cls._activity_info(cfg, pid, side, short)
+                for side, storage in enumerate(cls.pair_storages(cfg["pairs"][pid]), 1)}
+
+    @staticmethod
+    def _activity_info(cfg, pid, side_idx, short) -> dict[str, Any]:
+        accs = cfg["accounts"]
+        p = cfg["pairs"][pid]
+        dst, src = (p["a"], p["b"]) if side_idx == 1 else (p["b"], p["a"])
+        labels = p.get("labels") or {}
+        return {
+            "pair": p.get("name") or pid,
+            "pair_id": pid,
+            "collection_short": short,
+            "collection_label": labels.get(short) or short,
+            "dst_name": accs.get(dst, {}).get("name", dst),
+            "dst_kind": accs.get(dst, {}).get("kind", "caldav"),
+            "src_name": accs.get(src, {}).get("name", src),
+            "src_kind": accs.get(src, {}).get("kind", "caldav"),
+        }

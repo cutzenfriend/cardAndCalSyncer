@@ -210,10 +210,12 @@ is not a cleanup: check the run warnings, even after a successful sync.
    a reason to delete one. A one-way backup is not a source for the merge.
 2. Compare the suggested cards. Check your personal card on the device and
    protect it explicitly: not all providers expose the “Me” marker over CardDAV.
-   Choose a keeper for each affected book and resolve conflicting fields. The
-   keepers must share a UID. For matches to an account email, protect one
-   personal card in each affected book. If no common keeper exists, do not
-   force a merge by deleting one side manually.
+   Choose a keeper for each affected book and resolve conflicting fields. For
+   matches to an account email, protect one personal card per affected book.
+   Remove temporary identifying notes before scanning again. When the two UIDs
+   differ, explicitly confirm that both cards belong to the same person. Review
+   both UIDs in the preview. The link keeps both originals under their native
+   UIDs; a shared name or email alone never creates a link.
 3. Review the proposed changes before confirming. Keep a separate provider
    backup. The local operation archive contains personal information; restrict
    access to `/data/backups/duplicates/` and any downloaded ZIPs. Do not send
@@ -318,7 +320,7 @@ docker build -t cacs:local .
 Maintainers: publish only the tested Linux/amd64 archive via **Promote tested
 Docker image** on the current tagged `main` commit. Verify the versioned image
 before separately approving promotion of its registry manifest to `latest`.
-See the [release checklist](docs/releases/v0.1.2-beta.md).
+See the [release checklist](docs/releases/v0.1.3-beta.md).
 
 ## License
 

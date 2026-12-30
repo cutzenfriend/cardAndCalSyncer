@@ -532,6 +532,11 @@ class Runner:
         conf, secret_env = confgen.generate(cfg, only_pair=pair, only_collection=collection)
         self._write_conf(CONFIG_FILE, conf)
 
+        if cfg.get('pairs', {}).get(pair, {}).get('service') == 'contacts':
+            from dup_local import active_links, Local
+            for scope in active_links(cfg, pair, collection):
+                Local(cfg, scope).links()
+                self.duplicates.backend().targets(cfg, 'scan', dict(pair=scope[0], collection=scope[1]))
         guard = contact_guard.command(cfg, pair, collection, self.db, secret_env,
                                       confgen.STATUS_PATH)
         cmd = (guard or ["vdirsyncer"]) + ["-v", "INFO", "-c", CONFIG_FILE, "sync", vpair]
@@ -589,9 +594,10 @@ class Runner:
             parsed.errors.append(rejected or f"vdirsyncer exited with code {rc}")
         status = "failed" if failed else "success_retry" if retried else "success"
 
+        destinations = ConfigStore.activity_destinations(cfg, pair, collection)
         enrich_items: list[dict[str, Any]] = []
         for act in parsed.activities:
-            info = self.store.resolve_dest(act.dest_storage, act.collection) or {}
+            info = destinations.get(act.dest_storage, {})
             short = info.get("collection_short") or act.collection
             act_id = self.db.add_activity(run_id, _now(), {
                 "action": act.action,
@@ -612,7 +618,7 @@ class Runner:
         # log skipped items too, so they're visible in the Activity feed (with the
         # server's reason). Titles backfill later via "Resolve names".
         for sk in parsed.skipped:
-            info = self.store.resolve_dest(sk.dest_storage, sk.collection) or {}
+            info = destinations.get(sk.dest_storage, {})
             self.db.add_activity(run_id, _now(), {
                 "action": "skip",
                 "ident": sk.ident,
@@ -668,7 +674,7 @@ class Runner:
         if enrich_items:
             try:
                 await asyncio.wait_for(
-                    enrich.enrich(self.store, self.db, enrich_items), timeout=90)
+                    enrich.enrich(self.store, self.db, enrich_items, cfg=cfg), timeout=90)
             except Exception:
                 log.debug("enrichment skipped/failed", exc_info=True)
 
@@ -831,6 +837,9 @@ class Runner:
                 if self.duplicates.blocked(pair, collection):
                     raise ValueError("Finish duplicate maintenance first")
                 if execute:
+                    from dup_local import has_links
+                    if has_links(self.store.get(), pair, collection):
+                        raise ValueError('This address book contains linked contacts')
                     if hold := self.linked_hold(pair, collection):
                         raise ValueError(f"Resolve linked {hold} before clearing")
                     if repair_journal.unfinished(self.db.path, pair, collection):
@@ -910,6 +919,9 @@ class Runner:
                 if self.duplicates.blocked(pair, collection):
                     raise ValueError("Finish duplicate maintenance first")
                 if execute:
+                    from dup_local import has_links
+                    if has_links(self.store.get(), pair, collection):
+                        raise ValueError('This address book contains linked contacts')
                     if hold := self.linked_hold(pair, collection):
                         raise ValueError(f"Resolve linked {hold} before repairing UIDs")
                     if clear_journal.blocked(self.db.path, pair, collection):
