@@ -4,7 +4,15 @@ What changed in each release, and why it matters. Dates are the day the release
 was published. While CaCs is in beta the patch number moves for everything;
 nothing here promises a stable interface yet.
 
-## Unreleased
+## v0.1.4-beta — 2026-12-30
+
+- Avoid adding redundant email addresses and telephone numbers during a
+  duplicate merge. Keep each main card’s existing spelling and formatting.
+  Preserve distinct extensions, labels and opaque metadata.
+- Show the actual field changes in the preview. Review a new preview after
+  upgrading; the update does not edit contacts or run a cleanup.
+
+## v0.1.3-beta — 2026-12-30
 
 - Link explicitly confirmed iCloud and Google contact keepers with different
   UIDs. Keep each provider’s original identity across subsequent syncs. Include

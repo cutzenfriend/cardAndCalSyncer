@@ -8,13 +8,42 @@ from io import BytesIO
 from zipfile import ZipFile, ZIP_DEFLATED
 from hashlib import sha256
 from dup_local import atomic
-from dup_write import recovery_versions
-from dup_cards import Invalid, parse
+from dup_write import MERGE_PREVIEW_VERSION, recovery_versions
+from dup_cards import Invalid, display, parse, require
+import re
 import secrets
 import sqlite3
 import time
 
-from dup_cards import require
+
+def preview_value(field):
+    key, value, line, _ = field
+    header = line[:-(len(value)+1)]
+    if (re.search(r';\s*(?:encoding\s*=|value\s*=\s*"?binary|base64)', header, re.I)
+            or 'data:' in line.casefold()):
+        return f'{key} [hidden]'
+    return display(key, value)
+
+
+def preview_fields(source, other):
+    labels = {}
+    for field in source:
+        key, _, _, group = field
+        if group and key == 'X-ABLABEL':
+            labels[group.casefold()] = preview_value(field)
+    for field in (source-other).elements():
+        key, value, line, group = field
+        shown = preview_value(field)
+        if shown != value:
+            yield shown
+            continue
+        if key in ('TEL', 'EMAIL'):
+            header = line[:-(len(value)+1)]
+            if ';' in header:
+                key += header[header.index(';'):]
+            if group and (label := labels.get(group.casefold())):
+                shown += f' ({label})'
+        yield f'{key}: {shown}'
 
 
 class Journal:
@@ -119,6 +148,8 @@ class Journal:
         return dict(days=days,items=items)
 
     def preview(self,scope,kind,payload):
+        if kind == 'apply':
+            payload = dict(payload, preview_version=MERGE_PREVIEW_VERSION)
         token = secrets.token_hex(24)
         with self.db() as db:
             db.execute("DELETE FROM jobs WHERE status='preview' AND created<?",(time.time()-900,))
@@ -128,15 +159,19 @@ class Journal:
         for c in payload['before']:
             after = payload['after'][c['id']]
             verb = 'Delete' if after is None else 'Merge' if kind=='apply' else 'Restore'
-            detail = f"{verb} {c['book']}: {c['label']} (UID {c['uid']})"
+            before = Counter(parse(c['raw'])) if c['raw'] else Counter()
+            target = Counter(parse(after)) if after else Counter()
+            original = before or target
+            label = next((preview_value(f) for f in original if f[0] == 'FN'), c['label'])
+            uid = next((preview_value(f) for f in original if f[0] == 'UID'), c['uid'])
+            detail = f"{verb} {c['book']}: {label} (UID {uid})"
             if after:
-                before = Counter(parse(c['raw'])) if c['raw'] else Counter()
-                target = Counter(parse(after))
-                changed = ', '.join(sorted({p[0] for p in target-before}))
-                removed = ', '.join(sorted({p[0] for p in before-target}))
-                if kind=='restore' and removed:
-                    changed = (f'add: {changed}; ' if changed else '') + f'remove: {removed}'
-                detail += ': ' + (changed or 'verify keeper')
+                changesets = []
+                for action, source, other in [('add', target, before), ('remove', before, target)]:
+                    values = ', '.join(preview_fields(source, other))
+                    if values:
+                        changesets.append(f'{action}: {values}')
+                detail += ': ' + ('; '.join(changesets) or 'verify keeper')
             changes.append(detail)
         previous = payload['local'].get('links', [])
         desired = payload.get('links_after', previous)
