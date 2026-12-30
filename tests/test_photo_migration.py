@@ -119,5 +119,6 @@ class PhotoMigration(unittest.TestCase):
         self.sync()
         self.edit(self.apple, 'apple', 'Updated', 'PHOTO:x')
         before = self.snapshot()
-        self.assertIn('without a new ETag', self.local(success=False))
+        self.assertIn('without a new ETag', self.local())
+        self.assertIn(digest('apple'), load_guard(self.guard))
         self.assertEqual(self.snapshot(), before)

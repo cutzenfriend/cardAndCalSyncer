@@ -61,6 +61,25 @@ class DuplicateBrowser(unittest.TestCase):
     def button(self, name):
         return self.page.get_by_role('button', name=name, exact=True)
 
+    def test_read_only_etag_holds(self):
+        scan = self.responses['scan']
+        scan.update(groups=[], etag_holds=[
+            dict(book='icloud', uid='u<em>', label='Sam <img>', differences=['TEL: count changed']),
+            dict(book='google', uid='g', label='Pat', differences=[])])
+        self.button('Scan').click()
+        self.page.get_by_text('No duplicates found.').wait_for()
+        panel = self.page.locator('#etag-holds')
+        self.assertTrue(panel.is_visible())
+        for text in ('Sam <img>', 'iCloud', 'UID: u<em>', 'TEL: count changed',
+                     'Google', 'Pat', 'No current field differences'):
+            self.assertIn(text, panel.inner_text())
+        self.assertEqual(panel.locator('img, em, button, a').count(), 0)
+        self.assertFalse(self.page.locator('#held-links').is_visible())
+        scan['etag_holds'] = []
+        self.button('Scan').click()
+        panel.wait_for(state='hidden')
+        self.assertNotIn('Sam', panel.text_content())
+
     def scan_held(self):
         link = dict(id='a'*64, label='Alex <img>', icloud_uid='apple-1', google_uid='google-2',
                     differences=[], can_release=True)

@@ -160,6 +160,8 @@
     groups = [];
     page = 0;
     $('results').hidden = true;
+    $('etag-holds').hidden = true;
+    $('etag-list').replaceChildren();
     $('held-links').hidden = true;
     $('links').replaceChildren();
     $('query').value = '';
@@ -215,6 +217,15 @@
   async function scan(focus) {
     const data = await post('scan', scope());
     groups = data.groups;
+    const holds = data.etag_holds || [];
+    $('etag-list').replaceChildren(...holds.map(({label, book, uid, differences}) => {
+      const box = node('article');
+      const provider = book === 'icloud' ? 'iCloud' : 'Google';
+      box.append(node('h3', label), node('p', `${provider} · UID: ${uid}`),
+                 node('p', differences.join(' · ') || 'No current field differences.'));
+      return box;
+    }));
+    $('etag-holds').hidden = !holds.length;
     const links = data.held_links || [];
     $('links').replaceChildren(...links.map(heldLink));
     $('held-links').hidden = !links.length;

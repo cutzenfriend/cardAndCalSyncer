@@ -116,6 +116,14 @@ class RunnerTest(unittest.IsolatedAsyncioTestCase):
             await job.run_sync("pair", "book", "manual")
             notify.assert_called_once()
             self.assertEqual(notify.call_args.kwargs["kind"], "warning")
+            notify.reset_mock()
+            with patch.object(job, '_record_outcome') as outcome:
+                for prefix in ('New contact ETag hold', 'Contact ETag hold'):
+                    job._exec.return_value = (0, ['warning: ' + prefix + ': 1 provider record held'])
+                    await job.run_sync('pair', 'book', 'manual')
+                notify.assert_called_once()
+                self.assertIn('ETag', notify.call_args.args[1])
+                outcome.assert_not_called()
             notify.side_effect = OSError("notification unavailable")
             job._exec.return_value = (0, ["warning: New contact UID loop detected"])
             result = await job.run_sync("pair", "book", "manual")

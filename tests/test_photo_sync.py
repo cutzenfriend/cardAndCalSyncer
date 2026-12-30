@@ -121,7 +121,8 @@ class PhotoSync(unittest.TestCase):
         os.utime(self.google, ns=(old.st_atime_ns, old.st_mtime_ns))
         self.put(self.apple, 'apple', 'Concurrent')
         before = self.snapshot()
-        self.sync(success=False)
+        self.assertIn('ETag hold', self.sync())
+        self.assertTrue(self.guard.exists())
         self.assertEqual(self.snapshot(), before)
     def test_uploaded_baseline_handles_concurrent_real_edits(self):
         left, right = (p.with_name('peer.vcf') for p in (self.apple, self.google))

@@ -6,7 +6,7 @@ from dup_write import execute, restore_plan
 from dup_cards import identity, plan, ME
 import json
 import os
-from contact_guard import digest
+from contact_guard import digest, etag_markers, load_guard
 from pathlib import Path
 
 import aiohttp
@@ -91,6 +91,36 @@ async def inventory(books):
                 rows.append(describe(kind, href, item, tag))
         require(not tags, 'Incomplete address book.')
     return rows
+
+
+def check_merge_holds(members, snapshot):
+    guard = set(snapshot['guard'])
+    require(not any(etag_markers(guard, c['uid'], ('icloud', 'google')) for c in members),
+            'Cannot merge contacts under ETag hold. Review this mapping first.')
+
+
+def etag_holds(local, rows, links, policy):
+    if not local.guard.exists():
+        return
+    from card_compare import differences
+    guard = load_guard(local.guard)
+    linked = {ref['uid'] for link in links for ref in link.values()}
+    contacts = {}
+    for row in rows:
+        if row['uid'] not in linked:
+            contacts.setdefault(row['uid'], {})[row['book']] = row
+    for uid, cards in contacts.items():
+        for kind in ('icloud', 'google'):
+            if digest('etag-v1', kind, uid) not in guard:
+                continue
+            if len(cards) == 2:
+                changes = differences(cards['icloud']['raw'], cards['google']['raw'],
+                                      cross_book=True, photo_policy=policy)
+            else:
+                missing = 'Google' if 'icloud' in cards else 'iCloud'
+                changes = [f'Missing {missing} contact.']
+            card = cards.get(kind) or next(iter(cards.values()))
+            yield dict(book=kind, uid=uid, label=card['label'], differences=changes)
 
 
 class Service(Journal):
@@ -227,11 +257,14 @@ class Service(Journal):
                     held = [entry for entry, _ in held_links(self, local, links, rows, targets)]
                     # Show the broken link without offering incomplete merge groups.
                     incomplete = held and missing_endpoint(links, rows)
-                    return dict(held_links=held,
+                    return dict(held_links=held, etag_holds=list(etag_holds(local, rows, links, policy)),
                                 groups=[] if incomplete else [g for g,_ in groups(rows, links, local_photos=local_photos)],
                                 backups=[f'{p} / {c}' for p,c in targets[1:]])
                 if action == 'restore_preview':
                     return restore_plan(self,scope,data,binding,local,rows)
+                if action == 'apply':
+                    # execute also requires this preview snapshot to match live state.
+                    check_merge_holds(payload['before'], payload['local'])
                 if action in ('apply','resume','restore'):
                     return await execute(self,action,self.job(data['token']),binding,local,rows,books,protected_inventory)
                 if action == 'preview':
@@ -242,6 +275,7 @@ class Service(Journal):
                             after = plan(group,members,data['keepers'],data['choices'],consent, confirm_link=confirm,
                                          local_photos=local_photos)
                             snapshot = local.snapshot(members)
+                            check_merge_holds(members, snapshot)
                             require(snapshot.get('links', []) == links, 'Contact links changed. Scan again.')
                             updated = plan_links(members, after, links, confirm)
                             from uid_links import validate_links

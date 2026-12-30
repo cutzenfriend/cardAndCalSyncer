@@ -652,17 +652,23 @@ class Runner:
         )
         self.prune()
 
-        held = guard and any(w.startswith(("New contact UID loop", "Contact UID guard held"))
-                             for w in parsed.warnings)
+        new_etag = any(w.startswith("New contact ETag hold") for w in parsed.warnings)
+        held = guard and (new_etag or any(w.startswith(("New contact UID loop", "Contact UID guard held",
+                                                       "Contact ETag hold")) for w in parsed.warnings))
         if held:
             log.warning("sync run #%s: contact UID guard active, review held cards", run_id)
             al = cfg.get("alerts", {})
             if (al.get("apprise_urls") and al.get("on_failure", True)
-                    and any(w.startswith("New contact UID loop") for w in parsed.warnings)):
+                    and (new_etag or any(w.startswith("New contact UID loop") for w in parsed.warnings))):
                 try:
-                    alerts.notify(al["apprise_urls"], "⚠ CaCs: contact UID change",
-                                  f"Run #{run_id}: possible duplicate loop. Affected cards are held "
-                                  "on this mapping. Review before resetting sync state.", kind="warning")
+                    if new_etag:
+                        alerts.notify(al["apprise_urls"], "⚠ CaCs: contact ETag hold",
+                                      f"Run #{run_id}: affected contacts held. Scan the mapping in "
+                                      "Duplicates to review. Do not reset sync state.", kind="warning")
+                    else:
+                        alerts.notify(al["apprise_urls"], "⚠ CaCs: contact UID change",
+                                      f"Run #{run_id}: possible duplicate loop. Affected cards are held "
+                                      "on this mapping. Review before resetting sync state.", kind="warning")
                 except Exception:
                     log.warning("sync run #%s: contact hold alert could not be sent", run_id)
         if failed or (not held and not parsed.skipped):
