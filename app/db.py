@@ -167,6 +167,16 @@ class Database:
             cur.execute("SELECT * FROM runs WHERE id=?", (run_id,))
             return cur.fetchone()
 
+    def contact_creations(self, pair, collection):
+        """Recent, titled uploads from this mapping only; no new DB schema."""
+        with self._cursor() as cur:
+            return cur.execute(
+                "SELECT a.dst_kind, a.ident, a.title FROM activities a JOIN runs r ON r.id=a.run_id "
+                "WHERE r.kind='sync' AND r.pair=? AND r.collection=? AND r.status='success' "
+                "AND a.action='create' AND a.title IS NOT NULL AND a.title!='' "
+                "AND julianday(r.started_at) >= julianday('now','-1 day') "
+                "ORDER BY a.id DESC LIMIT 1000", (pair, collection)).fetchall()
+
     def run_activities(self, run_id: int) -> list[sqlite3.Row]:
         with self._cursor() as cur:
             cur.execute("SELECT * FROM activities WHERE run_id=? ORDER BY id", (run_id,))

@@ -13,6 +13,7 @@ from typing import Any
 import alerts
 import clear as clear_mod
 import confgen
+import contact_guard
 import counts as counts_mod
 import diagnose as diag_mod
 import enrich
@@ -493,7 +494,9 @@ class Runner:
         conf, secret_env = confgen.generate(cfg, only_pair=pair, only_collection=collection)
         self._write_conf(CONFIG_FILE, conf)
 
-        cmd = ["vdirsyncer", "-v", "INFO", "-c", CONFIG_FILE, "sync", vpair]
+        guard = contact_guard.command(cfg, pair, collection, self.db, secret_env,
+                                      confgen.STATUS_PATH)
+        cmd = (guard or ["vdirsyncer"]) + ["-v", "INFO", "-c", CONFIG_FILE, "sync", vpair]
         rc, lines = await self._exec(cmd, secret_env, run_id)
 
         # First sync of this mapping (no cache) or after a direction change:
@@ -516,7 +519,7 @@ class Runner:
         # mapping's status and retry once — with no status the sync is create-only
         # (it re-mirrors from the other side and can't delete anything), so this
         # is safe and is exactly the clear-then-sync workflow.
-        if rc != 0 and any("was completely emptied" in l for l in lines):
+        if not guard and rc != 0 and any("was completely emptied" in l for l in lines):
             removed = clear_mod._reset_sync_status(pair, collection)
             log.info("sync run #%s: a side was emptied — reset status (%s file(s)) "
                      "and retrying as a fresh first sync", run_id, len(removed))
@@ -532,7 +535,8 @@ class Runner:
         # hand, and the retry would be one more failed sign-in against a server
         # that is rejecting us.
         rejected = auth_failure(lines)
-        if not rejected and (parsed.errors or (rc != 0 and not parsed.skipped)):
+        # A diagnostic sync is another write pass. Never replay a guarded run.
+        if not guard and not rejected and (parsed.errors or (rc != 0 and not parsed.skipped)):
             dbg = ["vdirsyncer", "-v", "DEBUG", "-c", CONFIG_FILE, "sync", vpair]
             _, dlines = await self._exec(dbg, secret_env, run_id)
             lines = lines + ["", "----- DEBUG retry (redacted) -----"] + dlines
@@ -605,7 +609,18 @@ class Runner:
         )
         self.prune()
 
-        self._maybe_alert(cfg, status, prev_status, run_id, parsed, rc)
+        held = guard and any(w.startswith(("New contact UID loop", "Contact UID guard held"))
+                             for w in parsed.warnings)
+        if held:
+            log.warning("sync run #%s: contact UID guard active, review held cards", run_id)
+            al = cfg.get("alerts", {})
+            if (al.get("apprise_urls") and al.get("on_failure", True)
+                    and any(w.startswith("New contact UID loop") for w in parsed.warnings)):
+                alerts.notify(al["apprise_urls"], "⚠ CaCs: contact UID change",
+                              f"Run #{run_id}: possible duplicate loop. Affected cards are held "
+                              "on this mapping. Review before resetting sync state.", kind="warning")
+        if not held or status == "failed":
+            self._maybe_alert(cfg, status, prev_status, run_id, parsed, rc)
 
         # best-effort: fetch human titles/dates for changed items (never fatal)
         if enrich_items:
