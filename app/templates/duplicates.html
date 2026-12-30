@@ -20,6 +20,11 @@
         <button class="btn primary" id="scan">Scan</button>
       </div>
       {% else %}No address books available. Check your contact pairs in Configuration.{% endif %}
+      <section id="etag-holds" hidden>
+        <h2>ETag holds</h2>
+        <p>These contacts are held because content changed without a new ETag. Current differences are shown without field values. Scanning does not lift a hold.</p>
+        <div id="etag-list"></div>
+      </section>
       <section id="held-links" hidden>
         <h2>Held UID links</h2>
         <p>Release changes only the local sync state. It does not modify contacts or update mirrors.</p>

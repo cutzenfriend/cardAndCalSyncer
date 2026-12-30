@@ -17,6 +17,10 @@ def digest(*values):
     return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
 
+def etag_markers(saved, uid, kinds):
+    return {key for kind in kinds if (key := digest('etag-v1', kind, uid)) in saved}
+
+
 def inventory(a, b, kinds, local=False):
     # Snapshot before rollback: the planner may produce no action at all for
     # a reused UID, or Update / ResolveConflict rather than Upload.
@@ -87,6 +91,21 @@ def replacements(books, recent, full=None):
                 blocked.add(uid)
                 blocked.update(matches)
     return blocked
+
+
+def equivalent_to_stable_peer(full, index, uid):
+    # vdirsyncer 0.20 may have committed the target ETag with the old hash.
+    # Require both fresh cards and independent evidence from the other book.
+    from card_compare import differences
+    _, old, new, side = full[index]
+    _, peer_old, peer_new, peer = full[1 - index]
+    before, after = peer_old.get(uid), peer_new.get(uid)
+    if not (old[uid].hash and before and after and before.hash and
+            before.href == after.href and before.etag == after.etag and before.hash == after.hash):
+        return False
+    left, right = side.get_item_cache(uid), peer.get_item_cache(uid)
+    return (left.uid == right.uid == uid and left.hash == new[uid].hash and right.hash == after.hash
+            and not differences(left.raw, right.raw, cross_book=True, photo_policy='local'))
 
 
 def quarantine(books, saved, blocked):
@@ -197,6 +216,7 @@ def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False, ph
 
     def plan(a, b):
         actions = list(original(a, b))
+        etag_keys, etag_blocked, refresh = set(), set(), set()
         if mirror:
             # Only freeze explicitly selected identities, not similar contacts.
             # Roll back even when the planner emitted no action for that UID.
@@ -208,34 +228,47 @@ def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False, ph
             books = inventory(a, b, kinds, local)
             full = inventory(a, b, kinds) if local else None
             blocked = replacements(books, recent or set(), full)
+            if saved:
+                # The marked card may be gone, leaving only its peer or old status.
+                uids = {uid for _, old, new, _ in books for records in (old, new) for uid in records}
+                aliases = {link['google']['uid']: link['icloud']['uid'] for link in links}
+                for uid in uids | aliases.keys():
+                    if markers := etag_markers(saved, uid, kinds):
+                        etag_blocked.add(aliases.get(uid, uid))
+                        etag_keys.update(markers)
             if local:
                 # Only after both fresh reads can we distinguish a stale 0.20
                 # destination hash from a silent edit. Linked cards already
                 # enforce strict ETags in prepare_new_status. No provider write
                 # is needed: the pending status contains both fresh hashes.
-                for index, (_, old, new, _) in enumerate(full):
-                    _, peer_old, peer_new, _ = full[1 - index]
+                for index, (kind, old, new, _) in enumerate(full):
                     for uid in old.keys() & new.keys():
                         prior, current = old[uid], new[uid]
                         if (prior.href != current.href or prior.etag != current.etag
                                 or prior.hash == current.hash):
                             continue
-                        before, after = peer_old.get(uid), peer_new.get(uid)
-                        if not (prior.hash and before and after and before.href == after.href
-                                and before.etag == after.etag
-                                and before.hash == after.hash == current.hash):
-                            raise ValueError('Contact changed without a new ETag')
+                        if equivalent_to_stable_peer(full, index, uid):
+                            refresh.add(uid)
+                        else:
+                            etag_blocked.add(uid)
+                            etag_keys.add(digest('etag-v1', kind, uid))
                 # A photo transfer can be the only evidence of UID reuse.
                 blocked.update(replacements(full, recent or set()))
             # The translated inventory retains both hrefs, but the original
             # Google UID is no longer visible to quarantine().
             blocked.update(link['icloud']['uid'] for link in links
                            if digest(link['google']['uid']) in saved)
+            blocked.update(etag_blocked)
             keys = quarantine(books, saved, blocked)
             if local:
                 # Preserve compatibility with pre-policy content holds.
                 keys.update(quarantine(full, saved, blocked))
+        if etag_keys and not path:
+            raise ValueError('Cannot persist contact ETag hold')
+        keys.update(etag_keys)
+        new_etags = etag_keys - saved
         if path and keys - saved:
+            previous = saved.copy()
             saved.update(keys)
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
@@ -244,13 +277,18 @@ def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False, ph
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, path)
-            print("warning: New contact UID loop detected; affected cards held for review.",
-                  file=sys.stderr, flush=True)
+            if not etag_keys or any(digest(uid) not in previous for uid in blocked - etag_blocked):
+                print("warning: New contact UID loop detected; affected cards held for review.",
+                      file=sys.stderr, flush=True)
+        if etag_keys:
+            prefix = 'New contact ETag hold' if new_etags else 'Contact ETag hold'
+            print(f'warning: {prefix}: {len(etag_keys)} provider record(s) changed without a new ETag; '
+                  'held for review. Open Duplicates and scan this mapping.', file=sys.stderr, flush=True)
         held.update(action.ident for action in actions if action.ident in blocked)
         for uid in blocked:
             a.status.parent.rollback(uid)
         for action in actions:
-            if action.ident in held:
+            if action.ident in held or action.ident in refresh:
                 continue
             if local and isinstance(action, (engine.Update, engine.ResolveConflict)):
                 left, right = (side.status.get_new(action.ident) for side in (a, b))
