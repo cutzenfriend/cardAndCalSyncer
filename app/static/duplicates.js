@@ -190,6 +190,20 @@
     const box = node('article');
     box.append(node('h3', link.label), node('div', 'iCloud UID: ' + link.icloud_uid),
       node('div', 'Google UID: ' + link.google_uid));
+    if (link.details?.icloud && link.details.google) {
+      const details = node('details');
+      details.append(node('summary', 'Compare phones and photos (private)'),
+        node('div', 'Photos: ' + link.details.photo_status));
+      for (const [label, side] of [['iCloud', link.details.icloud], ['Google', link.details.google]]) {
+        details.append(node('strong', `${label} · Photos: ${side.photo_count}`));
+        if (!side.phones.length) details.append(node('div', 'No phone numbers'));
+        for (const phone of side.phones) {
+          const types = phone.types.join(', ') || 'No type specified';
+          details.append(node('div', `${phone.number} · ${types} · PREF: ${phone.pref}`));
+        }
+      }
+      box.append(details);
+    }
     if (link.can_release !== true || link.differences.length) {
       box.append(node('p', 'Release blocked. Resolve any differences in the address books and scan again.'));
       for (const difference of link.differences) box.append(node('div', difference));

@@ -70,6 +70,28 @@ class DuplicateBrowser(unittest.TestCase):
         self.button('Scan').click()
         self.page.get_by_text('No duplicates found.').wait_for()
 
+    def test_private_held_details(self):
+        from card_compare import contact_details
+
+        raw = 'BEGIN:VCARD\nVERSION:3.0\nUID:a\n{}\nEND:VCARD'
+        details = contact_details(raw.format('TEL;TYPE=CELL,PREF:1234567\nPHOTO:https://private'),
+                                  raw.format('TEL;TYPE=HOME;PREF=2:7654321'), 'local')
+        details['google']['phones'][0]['types'].append('<img>')
+        link = dict(label='Blocked', icloud_uid='a', google_uid='b', details=details,
+                    differences=['TEL: content changed'], can_release=False)
+        self.responses['scan'].update(groups=[], held_links=[link])
+        self.button('Scan').click()
+        self.page.get_by_text('No duplicates found.').wait_for()
+        held = self.page.locator('#held-links')
+        self.assertNotIn('1234567', held.inner_text())
+        self.assertEqual(held.locator('summary').count(), 1)
+        held.locator('summary').click()
+        for text in ('iCloud · Photos: 1', 'Google · Photos: 0', 'Different · kept local',
+                     '1234567 · CELL · PREF: Yes', '7654321 · HOME, <img> · PREF: 2'):
+            self.assertIn(text, held.inner_text())
+        self.assertEqual(held.locator('img').count(), 0)
+        self.assertNotIn('https://private', held.inner_html())
+
     def test_held_links_without_duplicates(self):
         self.scan_held()
         held = self.page.locator('#held-links')

@@ -5,7 +5,7 @@ on:
       target:
         description: Publish the version first; latest requires a separate validated release
         type: choice
-        options: [v0.1.5-beta, latest]
+        options: [v0.1.6-beta, latest]
         required: true
       run_id:
         description: Successful Test and archive image run ID (push to main)
@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 10
     env:
       IMAGE: cutzenfriend/cardandcalsyncer
-      VERSION: v0.1.5-beta
+      VERSION: v0.1.6-beta
       TARGET: ${{ inputs.target }}
       RUN_ID: ${{ inputs.run_id }}
       ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}

@@ -18,9 +18,10 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/ui"
           source "$RUNNER_TEMP/ui/bin/activate"
-          pip install jinja2==3.1.6 playwright==1.51.0
+          pip install -r requirements.txt httpx==0.28.1 playwright==1.51.0
           playwright install --with-deps chromium
-          PYTHONPATH=app python -B -m unittest discover -s tests -p 'test_*browser.py' -v
+          PYTHONPATH=app:tests python -B -m unittest discover -s tests -p 'test_*browser.py' -v
+          PYTHONPATH=app:tests python -B -m unittest test_photo_config -v
       - name: Build once, run the suite and probe the service
         shell: bash
         run: |

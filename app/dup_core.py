@@ -179,6 +179,12 @@ class Service(Journal):
                 books = {k:await storage_instance_from_config(c,create=False,connector=connector)
                          for k,c in configs.items()}
                 pair = cfg['pairs'][scope[0]]
+                policy = pair.get('photo_policy', 'sync')
+                require(policy in ('local', 'sync'), 'Unknown contact photo policy.')
+                local_photos = policy == 'local'
+                if payload and action in ('apply', 'resume') and 'group' in payload:
+                    require(payload.get('photo_policy', 'sync') == policy,
+                            'Photo policy changed. Preview again.')
                 own = {identity('EMAIL',cfg['accounts'][pair[s]].get(k) or '')
                        for s in ('a','b') for k in ('username','email')}
                 own.discard(None)
@@ -222,25 +228,26 @@ class Service(Journal):
                     # Show the broken link without offering incomplete merge groups.
                     incomplete = held and missing_endpoint(links, rows)
                     return dict(held_links=held,
-                                groups=[] if incomplete else [g for g,_ in groups(rows, links)],
+                                groups=[] if incomplete else [g for g,_ in groups(rows, links, local_photos=local_photos)],
                                 backups=[f'{p} / {c}' for p,c in targets[1:]])
                 if action == 'restore_preview':
                     return restore_plan(self,scope,data,binding,local,rows)
                 if action in ('apply','resume','restore'):
                     return await execute(self,action,self.job(data['token']),binding,local,rows,books,protected_inventory)
                 if action == 'preview':
-                    for group,members in groups(rows, links):
+                    for group,members in groups(rows, links, local_photos=local_photos):
                         if group['id'] == data['group']:
                             consent = data.get('confirm_protected') is True
                             confirm = data.get('confirm_link') is True
-                            after = plan(group,members,data['keepers'],data['choices'],consent, confirm_link=confirm)
+                            after = plan(group,members,data['keepers'],data['choices'],consent, confirm_link=confirm,
+                                         local_photos=local_photos)
                             snapshot = local.snapshot(members)
                             require(snapshot.get('links', []) == links, 'Contact links changed. Scan again.')
                             updated = plan_links(members, after, links, confirm)
                             from uid_links import validate_links
                             validate_links(local.guard, updated)
                             preview = self.preview(scope,'apply',dict(group=group['id'],before=members,targets=targets,
-                                confirm_protected=consent,
+                                confirm_protected=consent, photo_policy=policy,
                                 after=after,binding=binding,local=snapshot,links_after=updated))
                             for i,c in enumerate(members):
                                 if c['protected']:

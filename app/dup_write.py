@@ -171,7 +171,8 @@ async def execute(service,action,job,binding,local,rows,books,inventory):
                 'Preview expired or already used.')
         check(payload,rows,progress)
         if action=='apply':
-            require(any(g['id']==payload['group'] for g,_ in groups(rows, local.links())), 'Duplicate group changed.')
+            current = groups(rows, local.links(), local_photos=payload.get('photo_policy') == 'local')
+            require(any(g['id'] == payload['group'] for g, _ in current), 'Duplicate group changed.')
         else:
             await verify_missing(payload, rows, books)
             if 'recovery' in payload:

@@ -19,6 +19,8 @@ def missing_endpoint(links, rows):
 def held_links(service, local, links, rows, targets):
     if not links or not local.guard.exists():
         return
+    policy = local.pairs[local.scope[0]].get('photo_policy', 'sync')
+    require(policy in ('sync', 'local'), 'Unknown contact photo policy.')
     guard = load_guard(local.guard)
     with closing(local.connect()) as db:
         status = local.review_status(db)
@@ -38,7 +40,8 @@ def held_links(service, local, links, rows, targets):
             problems.append('Missing linked contact.')
         if blocked:
             problems.append('Resume the unfinished operation first.')
-        from card_compare import differences
+        from card_compare import differences, contact_details
+        details = None
         endpoints = [cards.get((kind, link[kind]['href'])) for kind in local.kinds]
         old = status.get(apple['uid'])
         if not old or google['uid'] in status or old[1:3] != tuple(link[k]['href'] for k in local.kinds):
@@ -52,14 +55,17 @@ def held_links(service, local, links, rows, targets):
                     problems.append(str(exc))
                 if old and old[5+i] == c['etag'] and old[3+i] != Item(c['raw']).hash:
                     problems.append('Content changed without a new ETag.')
-            problems.extend(differences(*(c['raw'] for c in endpoints), cross_book=True))
+            raw = {c['book']: c['raw'] for c in endpoints}
+            details = contact_details(raw['icloud'], raw['google'], policy)
+            problems.extend(differences(raw['icloud'], raw['google'], cross_book=True,
+                                        photo_policy=policy))
         elif not incomplete:
             problems.append('Ambiguous linked contact.')
         # The guard filename binds the account/collection mapping. Keep incomplete
         # or weak-ETag endpoints visible for review even when release is disabled.
         versions = [(c['book'], c['href'], c['uid'], c['etag'], c['raw']) if c else None
                     for c in endpoints]
-        entry = dict(id=digest(local.scope, local.guard.name, link, versions),
+        entry = dict(id=digest(local.scope, local.guard.name, link, versions, policy), details=details,
                    label=label, icloud_uid=apple['uid'],
                    google_uid=google['uid'], differences=problems, can_release=not problems)
         yield entry, (keys, guard, endpoints, status)
@@ -97,6 +103,8 @@ def review(service, local, rows, targets, binding, action, data):
         require(used.rowcount == 1, 'Review changed or expired. Scan again.')
         local.release_link(entry['icloud_uid'], endpoints, status, links, guard, keys, revision)
         return dict(summary='Linked contact released locally. No provider changes.')
+    notice = (['Keep photos separate. Photo differences do not block this release.']
+              if local.pairs[local.scope[0]].get('photo_policy') == 'local' else [])
     return dict(token=token, summary='Release locally only. Preview valid for five minutes.',
-                changes=[f"Refresh local sync status for {c['book']} UID {c['uid']}" for c in endpoints]
+                changes=notice + [f"Refresh local sync status for {c['book']} UID {c['uid']}" for c in endpoints]
                         + ['Remove this link’s update hold. No contacts or mirrors will be written.'])

@@ -92,10 +92,11 @@ def sanitize(line: str, secret_env: dict[str, str]) -> str:
     sensitive = _SENSITIVE.search(line)
     if sensitive:
         line = line[:sensitive.start()] + _MASK
-    # The mirror flag is not a credential. Never exempt the same value under
+    # Policy flags are not credentials. Never exempt the same value under
     # another key: even a one-character password must still be redacted.
     secrets = (v for k, v in secret_env.items() if v and not (
-        k == 'CACS_GUARD_MIRROR' and v in ('0', '1')))
+        (k == 'CACS_GUARD_MIRROR' and v in ('0', '1')) or
+        (k == 'CACS_GUARD_PHOTO_POLICY' and v in ('sync', 'local'))))
     for secret in sorted(secrets, key=len, reverse=True):
         for value in (quote(secret, safe=""), quote_plus(secret), secret):
             line = line.replace(value, _MASK)

@@ -52,7 +52,7 @@ def describe(book, href, item, tag):
                 label=next(iter(fields.get('FN', [])), 'Unnamed contact'), protected=False)
 
 
-def groups(rows, links=()):
+def groups(rows, links=(), *, local_photos=False):
     parents = {}
     def root(uid):
         while uid != parents[uid]:
@@ -116,9 +116,13 @@ def groups(rows, links=()):
         group_id = digest(sorted((c['id'], c['etag'], c['raw'], c['account_match']) for c in members))
         if linked:
             group_id = digest(group_id, sorted(c['id'] for c in linked))
+        choices = conflicts(members)
+        if local_photos:
+            group_id = digest(group_id, 'local photos')
+            choices.pop('PHOTO', None)
         yield dict(id=group_id,
                    cards=public, label=members[0]['label'], confidence=confidence,
-                   blocked_reason=blocked_reason, indirect=not common, conflicts=conflicts(members)), members
+                   blocked_reason=blocked_reason, indirect=not common, conflicts=choices), members
 
 ME = {'X-ABME','X-AB-ME','X-APPLE-ME','X-ME','X-IS-ME','X-SELF',
       'X-ADDRESSBOOKSERVER-ME','X-ADDRESSBOOKSERVER-ME-CARD'}
@@ -265,7 +269,7 @@ def simple_endpoints(card):
             yield field
 
 
-def merge(keeper, members, choices, main):
+def merge(keeper, members, choices, main, *, local_photos=False):
     from card_compare import field_key
     # Each keeper owns its representation. A less specific provider copy
     # must not make us append the other survivor's labels as a second address.
@@ -280,6 +284,8 @@ def merge(keeper, members, choices, main):
         for key, types in simple_endpoints(card):
             available[key].add(frozenset(types))
     options = dict(property_options(members))
+    if local_photos:
+        options.pop('PHOTO', None)
     require(set(choices) == set(options) and all(
         v in options[k] for k, v in choices.items()), 'Choose each conflicting value.')
     selected = {k: options[k][v] for k, v in choices.items()}
@@ -290,7 +296,7 @@ def merge(keeper, members, choices, main):
         bundles = defaultdict(list)
         for index, field in enumerate(parse(card['raw'])):
             key, value, line, group = field
-            if key in LOCAL:
+            if key in LOCAL or (local_photos and key == 'PHOTO'):
                 if card == keeper:
                     lines.append(line)
                 continue
@@ -331,7 +337,7 @@ def merge(keeper, members, choices, main):
     return '\r\n'.join([fold(line) for line in lines]+['END:VCARD',''])
 
 
-def plan(group, members, keepers, choices, confirm_protected=False, confirm_link=False):
+def plan(group, members, keepers, choices, confirm_protected=False, confirm_link=False, *, local_photos=False):
     require(not group['indirect'], 'No email or phone shared by every card. Resolve indirect matches first.')
     require(not any(c['unsupported'] for c in members), 'Only individual contacts can be merged.')
     protected = [c for c in members if c['protected']]
@@ -351,7 +357,18 @@ def plan(group, members, keepers, choices, confirm_protected=False, confirm_link
         require(confirm_link is True and set(keepers) == {'icloud', 'google'},
                 'Confirm linking the selected keeper UIDs first.')
     require_compatible([parse(c['raw']) for c in members])
-    after = {c['id']:merge(c,members,choices,main) if c in main else None for c in members}
+    if local_photos:
+        photos = {}
+        for c in members:
+            photos[c['id']] = Counter()
+            for key, _, line, group_name in parse(c['raw']):
+                if key == 'PHOTO':
+                    require(not group_name, 'Review grouped contact photos before merging.')
+                    photos[c['id']][line] += 1
+        for c in members:
+            require(photos[c['id']] <= photos[keepers[c['book']]],
+                    'A duplicate has a different local photo. Review it before merging.')
+    after = {c['id']:merge(c,members,choices,main,local_photos=local_photos) if c in main else None for c in members}
     # Distinct lines from different copies can claim the same property identity.
     for c in main:
         pid_context(parse(after[c['id']]))
