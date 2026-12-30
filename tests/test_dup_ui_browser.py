@@ -76,7 +76,7 @@ class DuplicateBrowser(unittest.TestCase):
         p.get_by_role('radio', name='Ali', exact=True).check()
         self.button('Preview merge').click()
         p.get_by_text('Remove copy').wait_for()
-        self.assertEqual(self.calls[-1], ('preview', dict(**SCOPE, group='399',
+        self.assertEqual(self.calls[-1], ('preview', dict(**SCOPE, group='399', confirm_link=False,
                          keepers={'Alpha': '1', 'Beta': '2'}, choices={'FN': 'Ali'})))
         self.button('Cancel').click()
         self.assertNotIn('apply', dict(self.calls))
@@ -85,9 +85,9 @@ class DuplicateBrowser(unittest.TestCase):
         p.get_by_text('Completed', exact=True).wait_for()
         self.assertIn(('apply', {'token': 'plan', 'confirm': True}), self.calls)
 
-    def test_no_shared_keeper(self):
+    def test_blocked_group(self):
         group = self.responses['scan']['groups'][0]
-        group.update(conflicts={}, blocked_reason='No shared keeper UID across address books.')
+        group.update(conflicts={}, blocked_reason='Multiple existing links in this group.')
         group['cards'].pop(1)
         for i, card in enumerate(group['cards']):
             card.update(recommended=False, fields={'UID': [str(i)]})
@@ -96,6 +96,45 @@ class DuplicateBrowser(unittest.TestCase):
         self.assertIn(group['blocked_reason'], self.page.locator('#review').inner_text())
         self.assertEqual(self.page.locator('#review input:checked').count(), 0)
         self.assertTrue(self.button('Preview merge').is_disabled())
+
+    def test_link_confirmation_tracks_selection(self):
+        group = self.responses['scan']['groups'][0]
+        group['conflicts'] = {}
+        for card, uid in zip(group['cards'], ['apple-id', 'another-id', 'google-id']):
+            card['fields'] = {'UID': [uid]}
+        self.button('Scan').click()
+        self.button('Group 0').click()
+        preview = self.button('Preview merge')
+        self.assertTrue(preview.is_disabled())
+        consent = self.page.get_by_role('checkbox', name='Link')
+        self.assertEqual(consent.count(), 1)
+        consent.check()
+        self.assertTrue(preview.is_enabled())
+        self.page.get_by_role('radio', name='Keep Contact 1').check()
+        self.assertFalse(consent.is_checked())
+        self.assertTrue(preview.is_disabled())
+        self.page.get_by_role('checkbox', name='Link Alpha: another-id with Beta: google-id').check()
+        preview.click()
+        self.button('Confirm merge').wait_for()
+        self.assertIs(self.calls[-1][1]['confirm_link'], True)
+        self.assertEqual(self.calls[-1][1]['keepers'], {'Alpha':'1', 'Beta':'2'})
+        for uid in ('another-id', 'google-id'):
+            self.assertIn(uid, self.page.locator('#plan').inner_text())
+        self.button('Cancel').click()
+        self.assertNotIn('apply', dict(self.calls))
+
+    def test_linked_keepers_are_fixed(self):
+        group = self.responses['scan']['groups'][0]
+        group['conflicts'] = {}
+        for i, card in enumerate(group['cards']):
+            card.update(linked=i != 1, fields={'UID':[str(i)]})
+        self.button('Scan').click()
+        self.button('Group 0').click()
+        self.assertEqual(self.page.locator('#review input[type=radio]:enabled').count(), 0)
+        self.assertEqual(self.page.get_by_role('checkbox', name='Link').count(), 0)
+        self.button('Preview merge').click()
+        self.button('Confirm merge').wait_for()
+        self.assertIs(self.calls[-1][1]['confirm_link'], False)
 
     def test_personal_keeper(self):
         group = self.responses['scan']['groups'][0]
@@ -114,6 +153,25 @@ class DuplicateBrowser(unittest.TestCase):
         self.button('Preview merge').click()
         self.button('Confirm merge').wait_for()
         self.assertIs(self.calls[-1][1]['confirm_protected'],True)
+
+    def test_large_group_protection_refresh(self):
+        group = self.responses['scan']['groups'][0]
+        group['conflicts'] = {}
+        group['cards'] = [dict(id=str(i), book='Alpha', label=f'Entry {i}',
+                               fields={'UID':[str(i)]}, account_match=True, protected=False,
+                               recommended=i == 0) for i in range(400)]
+        self.responses['scan']['groups'] = [group]
+        self.button('Scan').click()
+        self.button('Group 0').click()
+        review = self.page.locator('#review')
+        self.assertLess(review.bounding_box()['height'], 1500)
+        self.button('Protect as personal main card').last.click()
+        self.button('Remove protection').wait_for()
+        self.assertTrue(self.button('Preview merge').is_enabled())
+        self.button('Remove protection').click()
+        self.button('Protect as personal main card').first.wait_for()
+        self.assertTrue(self.button('Preview merge').is_disabled())
+        self.assertIn('Still to protect', review.inner_text())
 
     def test_mobile_protection_and_error(self):
         p = self.page

@@ -38,6 +38,29 @@ def recovery_versions(source, progress):
             if c['id'] in known and known[c['id']] != version(c)}
 
 
+def check_restore_links(payload, current):
+    # Reconciliation needs each retained UID at exactly its own endpoint.
+    # Project the writes by card ID so a resumed PUT is counted only once.
+    links = payload.get('links_after', payload['local'].get('links', []))
+    if not links:
+        return
+    affected = {c['uid'] for c in payload['before']} | set(payload.get('link_scope', []))
+    projected = current.copy()
+    for c in payload['before']:
+        if payload['after'][c['id']] is not None:
+            projected[c['id']] = c
+        else:
+            projected.pop(c['id'], None)
+    locations = {}
+    for c in projected.values():
+        locations.setdefault(c['uid'], []).append((c['book'], c['href']))
+    for link in links:
+        if any(e['uid'] in affected for e in link.values()):
+            for book, endpoint in link.items():
+                require(locations.get(endpoint['uid']) == [(book, endpoint['href'])],
+                        'Linked contact identity conflict. Restore stopped.')
+
+
 def check(payload,rows,progress):
     current = {c['id']:c for c in rows}
     peers = payload.get('peers', {})
@@ -87,6 +110,8 @@ def check(payload,rows,progress):
             del progress['pending']
         else:
             require(version(c)==version(actual),'Original contact changed. Scan again.')
+    if 'restore_guard' in payload:
+        check_restore_links(payload, current)
 
 
 async def verify_absent(storage, href):
@@ -142,12 +167,13 @@ async def execute(service,action,job,binding,local,rows,books,inventory):
                 'Preview expired or already used.')
         check(payload,rows,progress)
         if action=='apply':
-            require(any(g['id']==payload['group'] for g,_ in groups(rows)), 'Duplicate group changed.')
+            require(any(g['id']==payload['group'] for g,_ in groups(rows, local.links())), 'Duplicate group changed.')
         else:
             await verify_missing(payload, rows, books)
             if 'recovery' in payload:
                 service.download(payload['recovery'])
-        require(local.snapshot(payload['before'])==payload['local'],'Sync state changed. Preview again.')
+        scope = payload['before'] + [{'uid': uid} for uid in payload.get('link_scope', [])]
+        require(local.snapshot(scope)==payload['local'],'Sync state changed. Preview again.')
         service.archive(job,payload)
     try:
         after = payload['after']
@@ -243,9 +269,22 @@ def restore_plan(service,scope,data,binding,local,rows):
         after[key] = c['raw']
     uids = {c['uid'] for c in before}
     check_saved_protection(service, scope, before)
+    # Undo the link only when restoring its endpoints (or a displaced
+    # counterpart). A selective restore of unrelated copies keeps it intact.
+    links = local.links()
+    previous = source['local'].get('links', [])
+    expected = previous if partial else source.get('links_after', previous)
+    related = [link for link in expected if any(x['uid'] in uids for x in link.values())]
+    for link in related:
+        uids.update(x['uid'] for x in link.values())
+    require([link for link in links if any(e['uid'] in uids for e in link.values())] == related,
+            'Contact links changed since merge.')
+    desired = [link for link in links if link not in related or link in previous]
+    extra = sorted(uids - {c['uid'] for c in before})
     peers = {key:progress[key] for key,c in originals.items() if key not in chosen and (partial or c['uid'] in uids)}
     plan = dict(targets=source['targets'],group=source['group'],binding=binding,before=before,after=after,peers=peers,
-                local=local.snapshot(before),restore_guard=source['local']['guard'])
+                local=local.snapshot(before + [{'uid':uid} for uid in extra]),restore_guard=source['local']['guard'],
+                links_after=desired, link_scope=extra, peer_uids=extra)
     if partial:
         plan.update(recovery=job['token'], recovery_progress=digest(job['progress']),
                     peer_uids=[originals[key]['uid'] for key in peers])

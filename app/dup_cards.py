@@ -52,7 +52,7 @@ def describe(book, href, item, tag):
                 label=next(iter(fields.get('FN', [])), 'Unnamed contact'), protected=False)
 
 
-def groups(rows):
+def groups(rows, links=()):
     parents = {}
     def root(uid):
         while uid != parents[uid]:
@@ -68,12 +68,23 @@ def groups(rows):
             for v in c['fields'].get(k, []):
                 if key := identity(k, v):
                     parents[root(uid)] = root(seen.setdefault(key, uid))
+    # Include both endpoints even when only one still matches a copy.
+    inventory = {(c['book'], c['uid'], c['href']): c['id'] for c in rows}
+    endpoints = set()
+    for link in links:
+        for book in ('icloud', 'google'):
+            ref = link[book]
+            key = inventory.get((book, ref['uid'], ref['href']))
+            require(key and key not in endpoints, 'Missing or ambiguous linked contact.')
+            endpoints.add(key)
+        parents[root(link['icloud']['uid'])] = root(link['google']['uid'])
     components = defaultdict(list)
     for c in rows:
         components[root(c['uid'])].append(c)
     for members in components.values():
         counts = Counter(c['uid'] for c in members)
-        if len(counts) < 2:
+        linked = [c for c in members if c['id'] in endpoints]
+        if len(counts) < 2 or len(linked) == len(members) == 2:
             continue
         members.sort(key=lambda c: (c['book'] != 'icloud', -counts[c['uid']], -len(c['fields']), c['id']))
         common = set.intersection(*({ident for k in ('EMAIL','TEL') for v in c['fields'].get(k, [])
@@ -90,11 +101,8 @@ def groups(rows):
         for c in protected:
             eligible.intersection_update({c['uid']})
         primary = next((c['uid'] for c in members if c['uid'] in eligible), None)
-        blocked_reason = ''
-        if primary is None:
-            confidence = 'Blocked · no shared keeper UID'
-            blocked_reason = 'No shared keeper UID across address books. Check originals and protected cards before merging.'
-        suggested = {}
+        blocked_reason = 'Multiple existing links in this group. Merge blocked.' if len(linked) > 2 else ''
+        suggested = {c['book']: c['id'] for c in linked}
         for c in protected + members:
             if c['uid'] == primary:
                 suggested.setdefault(c['book'], c['id'])
@@ -102,9 +110,13 @@ def groups(rows):
         for c in members:
             view = {k:c[k] for k in ('book','id','label','fields','protected','locked','unsupported','account_match')}
             view['fields'] = {k:[display(k,v) for v in vals] for k,vals in c['fields'].items()}
-            view['recommended'] = c['id'] == suggested.get(c['book'])
+            view['linked'] = c['id'] in endpoints
+            view['recommended'] = not blocked_reason and c['id'] == suggested.get(c['book'])
             public.append(view)
-        yield dict(id=digest(sorted((c['id'], c['etag'], c['raw'], c['account_match']) for c in members)),
+        group_id = digest(sorted((c['id'], c['etag'], c['raw'], c['account_match']) for c in members))
+        if linked:
+            group_id = digest(group_id, sorted(c['id'] for c in linked))
+        yield dict(id=group_id,
                    cards=public, label=members[0]['label'], confidence=confidence,
                    blocked_reason=blocked_reason, indirect=not common, conflicts=conflicts(members)), members
 
@@ -113,6 +125,50 @@ ME = {'X-ABME','X-AB-ME','X-APPLE-ME','X-ME','X-IS-ME','X-SELF',
 LOCAL = {'VERSION','UID','PRODID','REV','CLIENTPIDMAP','SOURCE'} | ME
 SINGLE = {'N','FN','BDAY','ANNIVERSARY','ORG','TITLE','ROLE','NOTE','GENDER','NICKNAME',
           'PHOTO','LOGO','SOUND','KIND','X-PHONETIC-FIRST-NAME','X-PHONETIC-LAST-NAME'}
+
+
+def pid_context(fields):
+    # The second component of a PID is a card-local CLIENTPIDMAP index.
+    mappings, references, seen = {}, set(), set()
+    for key, value, line, _ in fields:
+        if key == 'CLIENTPIDMAP':
+            index, _, uri = value.partition(';')
+            require(re.fullmatch(r'[0-9]+', index) and re.fullmatch(r'[A-Za-z][A-Za-z0-9+.-]*:\S+', uri),
+                    'Invalid CLIENTPIDMAP.')
+            index = index.lstrip('0') or '0'
+            require(index not in mappings, 'Ambiguous CLIENTPIDMAP.')
+            mappings[index] = uri
+        # Only split unquoted parameter separators, never the property value.
+        header = line[:-(len(value) + 1)]
+        params = re.findall(r';((?:[^;"]|"[^"]*")*)', header)
+        pids = [p.partition('=')[2] for p in params if p.partition('=')[0].strip().upper() == 'PID']
+        if not pids:
+            continue
+        require(len(pids) == 1 and key != 'CLIENTPIDMAP', 'Ambiguous PID parameter.')
+        for pid in pids[0].split(','):
+            match = re.fullmatch(r'([0-9]+)\.([0-9]+)', pid)
+            require(match, 'Missing or invalid PID reference.')
+            local, index = (number.lstrip('0') or '0' for number in match.groups())
+            require((key, local, index) not in seen, 'Ambiguous PID reference.')
+            seen.add((key, local, index))
+            references.add(index)
+    require(len(set(mappings.values())) == len(mappings), 'Ambiguous CLIENTPIDMAP URI.')
+    return mappings, references
+
+
+def require_compatible(cards):
+    # Local metadata stays with each keeper; transferred lines are not converted.
+    versions = set()
+    for fields in cards:
+        version = [line.upper() for key, _, line, _ in fields if key == 'VERSION']
+        require(version in (['VERSION:3.0'], ['VERSION:4.0']), 'Missing or ambiguous vCard VERSION.')
+        versions.add(version[0])
+    require(len(versions) == 1, 'Incompatible vCard VERSION.')
+    contexts = [pid_context(fields) for fields in cards]
+    for index in set().union(*(refs for _, refs in contexts)):
+        uris = {mapping.get(index) for mapping, _ in contexts}
+        require('VERSION:4.0' in versions and None not in uris and len(uris) == 1,
+                'Missing or incompatible CLIENTPIDMAP for PID.')
 
 
 def display(key, value):
@@ -198,7 +254,7 @@ def merge(keeper, members, choices):
     return '\r\n'.join([fold(line) for line in lines]+['END:VCARD',''])
 
 
-def plan(group, members, keepers, choices, confirm_protected=False):
+def plan(group, members, keepers, choices, confirm_protected=False, confirm_link=False):
     require(not group['indirect'], 'No email or phone shared by every card. Resolve indirect matches first.')
     require(not any(c['unsupported'] for c in members), 'Only individual contacts can be merged.')
     protected = [c for c in members if c['protected']]
@@ -210,9 +266,18 @@ def plan(group, members, keepers, choices, confirm_protected=False):
                 'Protect one personal main card in each book first.')
     require(set(keepers) == {c['book'] for c in members}, 'Choose one keeper per book.')
     main = [c for c in members if keepers[c['book']] == c['id']]
-    require(len(main) == len(keepers) and len({c['uid'] for c in main}) == 1,
-            'Choose matching keeper UIDs in both books to avoid another sync duplicate.')
+    require(len(main) == len(keepers), 'Choose one keeper per book.')
+    linked = [c for c in group['cards'] if c.get('linked')]
+    if linked:
+        require(all(keepers.get(c['book']) == c['id'] for c in linked), 'Keep both linked cards.')
+    elif len({c['uid'] for c in main}) > 1:
+        require(confirm_link is True and set(keepers) == {'icloud', 'google'},
+                'Confirm linking the selected keeper UIDs first.')
+    require_compatible([parse(c['raw']) for c in members])
     after = {c['id']:merge(c,members,choices) if c in main else None for c in members}
+    # Distinct lines from different copies can claim the same property identity.
+    for c in main:
+        pid_context(parse(after[c['id']]))
     for c in protected:
         old = Counter(parse(c['raw']))
         new = Counter(parse(after[c['id']]))

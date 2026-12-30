@@ -140,9 +140,30 @@ def command(cfg, pair, collection, db, env, root):
 def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False):
     # sync() materializes the full plan inside its status transaction before
     # the first write. Restore the previous status for both halves together.
+    from linked_sync import linked_sync
     original = engine._get_actions
     held = set()
     saved = load_guard(path) if mirror or (path and path.exists()) else set()
+
+    @contextmanager
+    def pending_put(link):
+        # Persist before the request: even a killed subprocess or lost response
+        # must leave both physical identities held on the next run.
+        from dup_local import atomic
+        keys = {digest(ref['uid']) for ref in link.values()}
+        keys.update(digest(kind, 'href', ref['href']) for kind, ref in link.items())
+        current = load_guard(path) if path.exists() else set()
+        if current != saved or keys & saved:
+            raise ValueError('Linked contact guard changed or already held')
+        saved.update(keys)
+        atomic(path, json.dumps(sorted(saved)).encode())
+        yield
+        # Only the verified PUT that created this hold can release it. Never
+        # restore a stale snapshot over other quarantines or a changed guard.
+        if load_guard(path) != saved:
+            raise ValueError('Contact guard changed during linked update')
+        atomic(path, json.dumps(sorted(current)).encode() if current else None)
+        saved.difference_update(keys)
 
     def plan(a, b):
         actions = list(original(a, b))
@@ -156,6 +177,10 @@ def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False):
         else:
             books = inventory(a, b, kinds)
             blocked = replacements(books, recent or set())
+            # The translated inventory retains both hrefs, but the original
+            # Google UID is no longer visible to quarantine().
+            blocked.update(link['icloud']['uid'] for link in links
+                           if digest(link['google']['uid']) in saved)
             keys = quarantine(books, saved, blocked)
         if path and keys - saved:
             saved.update(keys)
@@ -175,7 +200,8 @@ def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False):
 
     engine._get_actions = plan
     try:
-        yield held
+        with linked_sync(engine, None if mirror else path, kinds, pending_put) as links:
+            yield held
     finally:
         engine._get_actions = original
 

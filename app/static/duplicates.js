@@ -161,18 +161,23 @@
     $('book').onchange = reset;
     $('scan').onclick = () => run(async () => {
       reset();
-      const data = await post('scan', scope());
-      groups = data.groups;
-      $('backups').textContent = data.backups.length ? 'Backup destinations: ' + data.backups.join(', ') : '';
-      $('results').hidden = false;
-      renderList();
+      await scan();
     });
   }
+  async function scan(focus) {
+    const data = await post('scan', scope());
+    groups = data.groups;
+    $('backups').textContent = data.backups.length ? 'Backup destinations: ' + data.backups.join(', ') : '';
+    $('results').hidden = false;
+    renderList(focus);
+  }
   $('query').oninput = () => { page = 0; renderList(); };
-  function renderList() {
+  function renderList(focus) {
     const q = $('query').value.trim().toLowerCase();
     const matches = groups.filter(g => !q || [g.label, ...g.cards.flatMap(c =>
       [c.label, ...Object.values(c.fields).flat()])].join(' ').toLowerCase().includes(q));
+    const index = matches.findIndex(g => g.id === focus);
+    if (focus) page = index < 0 ? 0 : Math.floor(index / size);
     const start = page * size;
     $('groups').replaceChildren();
     $('groups').scrollTop = 0;
@@ -191,41 +196,57 @@
     prev.disabled = !page;
     next.disabled = start + size >= matches.length;
     $('pager').replaceChildren(...(matches.length > size ? [prev, next] : []));
-    $('groups').firstChild?.click();
+    $('groups').children[index < 0 ? 0 : index - start]?.click();
   }
   function review(group) {
     const pane = $('review');
     pane.replaceChildren(node('h2', group.label), node('p', `${group.cards.length} cards · Confidence: ${group.confidence}`),
-      node('p', 'Choose one main card per address book and resolve each conflict. Across books, keep cards with matching UIDs.'));
+      node('p', 'Choose one main card per address book and resolve each conflict. Different UIDs require an explicit link for future syncs.'));
     const keepers = new Map(), choices = new Map();
     const books = new Set(group.cards.map(c => c.book));
     const conflicts = Object.entries(group.conflicts);
     const personal = group.cards.some(c => c.account_match);
     const consent = node('input');
     consent.type = 'checkbox';
+    const link = node('input');
+    link.type = 'checkbox';
+    link.onchange = validate;
+    const linkLabel = node('label', null, 'chk');
+    const linkText = node('span');
+    linkLabel.append(link, linkText);
     const reason = node('p');
+    reason.setAttribute('role', 'status');
     pane.append(reason);
     if (personal) pane.append(node('p', 'An account email is only a clue. Verify the original and protect one personal main card in each book. A recommendation alone is not enough.'));
     const preview = button('Preview merge', () => run(async () => {
-      const data = await post('preview', {...scope(), group:group.id,
+      const data = await post('preview', {...scope(), group:group.id, confirm_link:link.checked,
         ...(consent.checked ? {confirm_protected:true} : {}),
         keepers:Object.fromEntries(keepers), choices:Object.fromEntries(choices)});
+      if (link.checked) data.changes.unshift(linkText.textContent);
       confirmPlan('apply', 'Merge', data);
     }), 'primary');
     function validate() {
       const selected = group.cards.filter(c => keepers.get(c.book) === c.id);
       const uids = new Set(selected.map(c => c.fields.UID?.[0]));
+      const linked = selected.some(c => c.linked);
+      const protectedCopy = group.cards.some(c => c.protected && !selected.includes(c));
       reason.textContent = group.blocked_reason || (group.indirect ? 'No email or phone is shared by all cards. Resolve indirect matches in the address books first.' :
         group.cards.some(c => c.unsupported) ? 'Only individual contacts can be merged.' :
-        group.cards.some(c => c.protected && !selected.includes(c)) ? 'Multiple protected cards in one book. Merge blocked.' :
+        protectedCopy && linked ? 'A protected copy cannot replace a linked main card.' :
+        protectedCopy ? 'Multiple protected cards in one book. Merge blocked.' :
         personal && selected.some(c => !c.protected) ? 'Still to protect: ' + selected.filter(c => !c.protected).map(c => c.book).join(', ') :
-        uids.size > 1 ? 'UIDs differ. Select matching originals or stop.' : '');
-      preview.disabled = !!reason.textContent || keepers.size !== books.size || choices.size !== conflicts.length;
+        keepers.size !== books.size ? 'Select one main card per book.' : '');
+      const needsLink = !reason.textContent && uids.size > 1 && !linked;
+      linkLabel.hidden = !needsLink;
+      if (!needsLink) link.checked = false;
+      linkText.textContent = needsLink ? 'Link ' + selected.map(c => `${c.book}: ${c.fields.UID[0]}`).join(' with ') : '';
+      preview.disabled = !!reason.textContent || (needsLink && !link.checked) || choices.size !== conflicts.length;
     }
     let index = 0;
     function section(key, store) {
       const field = node('fieldset');
-      field.append(node('legend', key));
+      const list = node('div', null, 'dup-options');
+      field.append(node('legend', key), list);
       pane.append(field);
       const name = 'option-' + index++;
       return (container, text, value, checked=false) => {
@@ -235,30 +256,36 @@
         radio.name = name;
         radio.checked = checked;
         if (checked) store.set(key, value);
-        radio.onchange = () => { store.set(key, value); validate(); };
+        radio.onchange = () => {
+          if (store === keepers) link.checked = false;
+          store.set(key, value);
+          validate();
+        };
         label.append(radio, text);
         container.append(label);
-        field.append(container);
+        list.append(container);
         return radio;
       };
     }
     for (const book of books) {
       const add = section(book, keepers);
       const cards = group.cards.filter(c => c.book === book);
-      const fixed = cards.find(c => c.protected);
+      const fixed = cards.find(c => c.linked) || cards.find(c => c.protected);
       for (const card of cards) {
         const box = node('article');
         const radio = add(box, 'Keep ' + card.label, card.id, !group.blocked_reason &&
           (fixed ? fixed === card : cards.length === 1 || card.recommended));
         radio.disabled = !!fixed || !!group.blocked_reason;
         const action = card.protected ? 'Remove protection' : personal ? 'Protect as personal main card' : 'Protect';
+        if (card.linked) box.append(node('strong', ' Linked main card '));
         if (card.locked) box.append(node('strong', ' Built-in protection cannot be removed.'));
-        else if (!fixed || card.protected) box.append(button(action, () => run(async () => {
+        else if (!fixed || card.protected || card.linked) box.append(button(action, () => run(async () => {
           const result = await post('protect', {...scope(), id:card.id, protected:!card.protected});
           if (card.protected) {
             // Intrinsic safeguards may still apply. Never assume a card is writable.
-            reset();
-            return result.message + ' Scan again to check protection.';
+            $('results').hidden = true;
+            await scan(group.id);
+            return result.message;
           }
           card.protected = true;
           review(group);
@@ -279,7 +306,11 @@
       label.append(consent, 'Allow adding missing fields to protected cards');
       pane.append(node('p', 'Protected originals must stay. Keep their existing values. Leave unchecked to require no changes.'), label);
     }
-    pane.append(preview);
+    pane.append(linkLabel, preview);
+    for (const list of pane.querySelectorAll('.dup-options')) {
+      const active = list.querySelector('input:checked');
+      if (active) list.scrollTop = active.offsetTop - list.clientHeight / 2;
+    }
     validate();
   }
 })();

@@ -138,6 +138,12 @@ class Journal:
                     changed = (f'add: {changed}; ' if changed else '') + f'remove: {removed}'
                 detail += ': ' + (changed or 'verify keeper')
             changes.append(detail)
+        previous = payload['local'].get('links', [])
+        desired = payload.get('links_after', previous)
+        for verb, source, target in [('Link',desired,previous), ('Unlink',previous,desired)]:
+            for link in source:
+                if link not in target:
+                    changes.append(f"{verb} iCloud UID {link['icloud']['uid']} ↔ Google UID {link['google']['uid']}")
         if kind=='restore':
             if 'recovery' in payload:
                 changes.append('Recover the interrupted merge. Only affected contacts will be restored.')

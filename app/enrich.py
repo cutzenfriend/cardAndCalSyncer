@@ -16,11 +16,13 @@ import logging
 import os
 import re
 import sqlite3
+from collections import Counter
 from typing import Any
 
 import aiohttp
 
 from calendar_data import describe
+from db import Database
 from store import storage_name, vpair_name
 
 log = logging.getLogger("cacs.enrich")
@@ -118,19 +120,37 @@ def build_collection_config(account_id: str, acc: dict[str, Any], service: str,
 TOKEN_DIR = "/data"
 
 
-def _dav_config(account_id: str, acc: dict[str, Any], service: str, delta: dict) -> dict[str, Any] | None:
-    """Config for the title-fetch: DAV sides only (skip Google; same content)."""
-    if acc.get("kind") == "google":
-        return None
-    return build_collection_config(account_id, acc, service, delta)
+def _contact_links(cfg, pair_id, short):
+    from dup_local import Local
+
+    pair = cfg['pairs'][pair_id]
+    if pair.get('service') != 'contacts':
+        return {}
+    index = {}
+    for link in Local(cfg, (pair_id, short)).links():
+        for kind, endpoint in link.items():
+            index[endpoint['uid']] = index[kind, endpoint['href']] = link
+    return index
+
+
+def _logical_uid(links, kind, href, item):
+    from linked_sync import check_card
+
+    link = links.get((kind, href))
+    if link:
+        check_card(item, link[kind]['uid'])
+        return link['icloud']['uid']
+    # Neither physical UID is safe on an unbound resource.
+    return None if item.uid in links else item.uid
 
 
 # --- main entry ------------------------------------------------------------
-async def enrich(store, db, items: list[dict[str, Any]]) -> None:
+async def enrich(store, db, items: list[dict[str, Any]], *, cfg: dict[str, Any] | None = None) -> None:
     """items: [{activity_id, pair_id, collection, uid}]. Never raises."""
     if not items:
         return
-    cfg = store.get()
+    if cfg is None:
+        cfg = store.get()
     try:
         from vdirsyncer.cli.utils import storage_instance_from_config
     except Exception:
@@ -138,6 +158,7 @@ async def enrich(store, db, items: list[dict[str, Any]]) -> None:
         return
 
     deltas_by_pair: dict[str, dict] = {}
+    links_by_mapping = {}
     async with aiohttp.TCPConnector(limit_per_host=4) as conn:
         for it in items[:MAX_ITEMS]:
             try:
@@ -151,31 +172,60 @@ async def enrich(store, db, items: list[dict[str, Any]]) -> None:
                 a_delta, b_delta = deltas.get(it["collection"], ({}, {}))
                 href_a, href_b = _hrefs(pair_id, it["collection"], it["uid"])
 
-                # prefer a DAV side (skip Google); content is identical post-sync
+                scope = pair_id, it['collection']
+                if scope not in links_by_mapping:
+                    links_by_mapping[scope] = _contact_links(cfg, *scope)
+                links = links_by_mapping[scope]
+                # Only use Google as a fallback for explicitly linked contacts.
                 candidates = [
                     (pair["a"], accs.get(pair["a"], {}), a_delta, href_a),
                     (pair["b"], accs.get(pair["b"], {}), b_delta, href_b),
                 ]
-                title = sub = None
+                candidates.sort(key=lambda side: side[1].get('kind') == 'google')
                 for acc_id, acc, delta, href in candidates:
-                    sconf = _dav_config(acc_id, acc, svc, delta)
+                    kind = acc.get('kind')
+                    if kind == 'google' and it['uid'] not in links:
+                        continue
+                    sconf = build_collection_config(acc_id, acc, svc, delta)
                     if not sconf or not href:
                         continue
-                    storage = await storage_instance_from_config(sconf, create=False, connector=conn)
-                    item, _etag = await storage.get(href)
-                    title, sub = parse_item(item.raw, cfg.get("display_timezone", "Europe/Berlin"))
+                    try:
+                        storage = await storage_instance_from_config(sconf, create=False, connector=conn)
+                        item, _etag = await storage.get(href)
+                        if links and _logical_uid(links, kind, href, item) != it['uid']:
+                            continue
+                        title, sub = parse_item(item.raw, cfg.get("display_timezone", "Europe/Berlin"))
+                    except Exception:
+                        continue
                     if title:
+                        db.set_activity_detail(it["activity_id"], title, sub)
                         break
-                if title:
-                    db.set_activity_detail(it["activity_id"], title, sub)
             except Exception:
                 continue  # best-effort per item
 
 
+def _backfill(db, pair_id, short, legacy_keys, uid, title, subtitle):
+    # Older adapters only expose collection + UID. For SQLite use the run as
+    # the authority: activity labels and even the logged short may be wrong.
+    if not isinstance(db, Database):
+        return sum(db.set_titles_by_uid(key, uid, title, subtitle) for key in legacy_keys)
+    keys = (legacy_keys + [None] * 3)[:3]
+    with db._cursor() as cur:
+        cur.execute(
+            "UPDATE activities SET title=?, subtitle=CASE WHEN action='skip' "
+            "AND subtitle IS NOT NULL AND subtitle<>'' THEN subtitle ELSE ? END "
+            "WHERE ident=? AND (title IS NULL OR title='') AND EXISTS ("
+            "SELECT 1 FROM runs r WHERE r.id=activities.run_id AND r.kind='sync' "
+            "AND r.pair=? AND (r.collection=? OR (r.collection IS NULL "
+            "AND activities.collection IN (?,?,?))))",
+            (title, subtitle, uid, pair_id, short, *keys))
+        return cur.rowcount
+
+
 async def resolve(store, db, pair_id: str, collection: str | None = None) -> dict[str, Any]:
     """On-demand backfill: list a pair's collection(s) and fill activity titles
-    by matching UID (independent of vdirsyncer's status). Prefers a CalDAV side
-    (skips Google when the other side has the same content). Never raises."""
+    by matching UID. Linked contacts also require a verified mapping and href.
+    Prefer DAV and fall back to Google on failure. Never raises."""
     cfg = store.get()
     pair = cfg["pairs"].get(pair_id)
     if not pair:
@@ -191,43 +241,61 @@ async def resolve(store, db, pair_id: str, collection: str | None = None) -> dic
 
     resolved = 0
     errors: list[str] = []
+    mappings = pair.get("collections", [])
+    owners = Counter(key for mapping in mappings for key in set(mapping[:3]) if key)
     async with aiohttp.TCPConnector(limit_per_host=4) as conn:
-        for mapping in pair.get("collections", []):
+        for mapping in mappings:
             short = mapping[0]
             if collection and short != collection:
                 continue
-            # activities may be keyed by the short OR the resolved collection id
-            # (older rows stored the id), so backfill against all of them.
-            keys = [k for k in (short, mapping[1] if len(mapping) > 1 else None,
-                                mapping[2] if len(mapping) > 2 else None) if k]
+            try:
+                links = _contact_links(cfg, pair_id, short)
+            except Exception as exc:
+                errors.append(f"{short}: {exc}")
+                continue
+            # Whole-pair legacy runs only have the logged short or side ID.
+            keys = [key for key in dict.fromkeys(mapping[:3]) if owners[key] == 1]
             a_delta, b_delta = deltas.get(short, ({}, {}))
             # try a CalDAV side first, fall back to the other (incl. Google)
             sides = [(pair["a"], accs.get(pair["a"], {}), a_delta),
                      (pair["b"], accs.get(pair["b"], {}), b_delta)]
             sides.sort(key=lambda s: 0 if s[1].get("kind") != "google" else 1)
-            done = False
+            pending = {link['google']['href'] for link in links.values()}
+            links_only = False
             for acc_id, acc, delta in sides:
-                if done:
-                    break
                 conf = build_collection_config(acc_id, acc, svc, delta)
                 if not conf:
                     continue
                 try:
                     storage = await storage_instance_from_config(conf, create=False, connector=conn)
                     n = 0
+                    kind = acc.get('kind')
                     async for href, _etag in storage.list():
                         if n >= MAX_ITEMS:
                             break
+                        link = links.get((kind, href))
+                        if links_only and not link:
+                            continue
+                        if link and link['google']['href'] not in pending:
+                            continue
                         n += 1
                         try:
                             item, _ = await storage.get(href)
                             title, sub = parse_item(item.raw, cfg.get("display_timezone", "Europe/Berlin"))
-                            if title and item.uid:
-                                for key in keys:
-                                    resolved += db.set_titles_by_uid(key, item.uid, title, sub)
+                            uid = _logical_uid(links, kind, href, item)
+                            if title and uid:
+                                resolved += _backfill(db, pair_id, short, keys, uid, title, sub)
+                                if link:
+                                    pending.discard(link['google']['href'])
+                                    if links_only and not pending:
+                                        break
                         except Exception:
                             continue
-                    done = True  # this side worked
+                    if not pending:
+                        break
+                    # A successful DAV listing may omit cards or yield empty FN.
+                    # Only a storage failure warrants a full second-side scan.
+                    links_only = True
                 except Exception as exc:
                     errors.append(f"{short}: {exc}")
                     continue

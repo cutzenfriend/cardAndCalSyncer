@@ -61,6 +61,19 @@ def mapping_binding(cfg, configs, targets, payload=None):
     return saved
 
 
+def plan_links(members, after, links, confirm):
+    keep = {c['book']: dict(uid=c['uid'], href=c['href'])
+            for c in members if after[c['id']] is not None}
+    affected = {c['uid'] for c in members}
+    for link in links:
+        if any(e['uid'] in affected for e in link.values()):
+            require(link == keep, 'Cannot replace a linked contact.')
+    if len({c['uid'] for c in keep.values()}) < 2 or keep in links:
+        return links
+    require(confirm is True, 'Confirm the link between these two cards.')
+    return links + [keep]
+
+
 async def inventory(books):
     rows = []
     for kind, storage in books.items():
@@ -109,6 +122,16 @@ class Service(Journal):
                 binding = mapping_binding(cfg, configs, targets, payload)
                 google = configs['google']
                 snapshot[job['token']] = (job['status'], binding, google['collection'], google['url'].rstrip('/'))
+        from dup_local import active_links
+        for pid, pair in cfg['pairs'].items():
+            if account not in (pair.get('a'), pair.get('b')):
+                continue
+            for scope in active_links(cfg, pid):
+                if self.blocked(*scope):  # journal already verified above
+                    continue
+                links = Local(cfg, scope).links(reconnect=account)
+                google = resolve(cfg, *scope, reconnect=account)['google']
+                snapshot[scope] = ('linked', digest(links), google['collection'], google['url'].rstrip('/'))
         return snapshot
 
     def targets(self, cfg, action, data, *, reconnect=None):
@@ -186,23 +209,31 @@ class Service(Journal):
                         if changed.rowcount:
                             db.execute("DELETE FROM jobs WHERE pair=? AND collection=? AND status='preview'", scope)
                     return dict(message='Protection preference saved.')
+                local = Local(cfg,scope)
+                if action in ('scan', 'preview'):
+                    links = local.links()
                 if action == 'scan':
                     self.prune()
-                    return dict(groups=[g for g,_ in groups(rows)],
+                    return dict(groups=[g for g,_ in groups(rows, links)],
                                 backups=[f'{p} / {c}' for p,c in targets[1:]])
-                local = Local(cfg,scope)
                 if action == 'restore_preview':
                     return restore_plan(self,scope,data,binding,local,rows)
                 if action in ('apply','resume','restore'):
                     return await execute(self,action,self.job(data['token']),binding,local,rows,books,protected_inventory)
                 if action == 'preview':
-                    for group,members in groups(rows):
+                    for group,members in groups(rows, links):
                         if group['id'] == data['group']:
                             consent = data.get('confirm_protected') is True
-                            after = plan(group,members,data['keepers'],data['choices'],consent)
+                            confirm = data.get('confirm_link') is True
+                            after = plan(group,members,data['keepers'],data['choices'],consent, confirm_link=confirm)
+                            snapshot = local.snapshot(members)
+                            require(snapshot.get('links', []) == links, 'Contact links changed. Scan again.')
+                            updated = plan_links(members, after, links, confirm)
+                            from uid_links import validate_links
+                            validate_links(local.guard, updated)
                             preview = self.preview(scope,'apply',dict(group=group['id'],before=members,targets=targets,
                                 confirm_protected=consent,
-                                after=after,binding=binding,local=local.snapshot(members)))
+                                after=after,binding=binding,local=snapshot,links_after=updated))
                             for i,c in enumerate(members):
                                 if c['protected']:
                                     label = 'Protected · add fields' if after[c['id']] != c['raw'] else 'Protected · unchanged'
