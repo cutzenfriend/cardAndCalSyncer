@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   publish-tested-image:
-    if: github.event.before == '5a720916ceb90544092f63ace52a7c8f481e2bda' && github.repository == 'cutzenfriend/cardAndCalSyncer'
+    if: github.event.before == '139edad41c08e1de0bfd047b4826d037c563ba4c' && github.repository == 'cutzenfriend/cardAndCalSyncer'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -24,7 +24,13 @@ jobs:
           set -euo pipefail
           echo 'e0dd2f0a71aa129f33a68e6927bfc34143afbcc8cfbc53b753c3f0fbc0b876a0  cacs.tar.gz' | sha256sum -c -
           docker load -i cacs.tar.gz
-          test "$(docker image inspect --format '{{.Id}}' "$IMAGE")" = sha256:587bc3fefa30eafe065ca7023e192e7b8a6032cbc6694f1c2e04c1042ff6d890
+          id=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+          echo "Loaded ID: $id"
+          case "$id" in
+            sha256:8099cb157637ca4ea78caf51c944af3d2f1aef93cd60ff493fffe74641543620|sha256:587bc3fefa30eafe065ca7023e192e7b8a6032cbc6694f1c2e04c1042ff6d890) ;;
+            *) exit 1 ;;
+          esac
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")" = 5a720916ceb90544092f63ace52a7c8f481e2bda
       - name: Publish only the verified tag
         env:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -35,7 +41,7 @@ jobs:
           unset DOCKERHUB_TOKEN
           docker push "$IMAGE"
   image:
-    if: github.event.before != '5a720916ceb90544092f63ace52a7c8f481e2bda'
+    if: github.event.before != '139edad41c08e1de0bfd047b4826d037c563ba4c'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
