@@ -4,7 +4,7 @@ What changed in each release, and why it matters. Dates are the day the release
 was published. While CaCs is in beta the patch number moves for everything;
 nothing here promises a stable interface yet.
 
-## Unreleased — v0.1.6-beta
+## v0.1.6-beta — 2026-12-30
 
 - Keep photos separate per two-way iCloud/Google contact pair, including
   duplicate merges. Existing pairs continue to sync photos by default.
