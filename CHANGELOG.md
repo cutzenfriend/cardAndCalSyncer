@@ -4,6 +4,41 @@ What changed in each release, and why it matters. Dates are the day the release
 was published. While CaCs is in beta the patch number moves for everything;
 nothing here promises a stable interface yet.
 
+## v0.1.2-beta — 2026-12-30
+
+### Added
+
+- Review duplicate contacts in linked iCloud and Google address books. Protect
+  a personal card, choose keepers and review field conflicts before confirming.
+  Existing copies are not removed during installation. Duplicate maintenance
+  includes local backups, restore previews and mapping-specific sync holds.
+
+- Configurable display time zone and event-aware calendar parsing. The Clear
+  date filter now uses event dates instead of time zone transition dates.
+- Clear requires a complete preview and explicit confirmation. Full clears also
+  require the selected names. Resume unfinished work in blocks. Affected mappings
+  stay paused across restarts until their sync state is safe to use.
+
+- Per-mapping incident reminders, configurable in hours (default: six), with
+  a separate recovery notice and failure count. State survives restarts.
+
+### Fixed
+
+- Hold suspicious contact UID replacements before syncing a delete/create loop
+  between iCloud and Google. Guarded runs no longer retry as unprotected writes
+  or reset the sync cache automatically when a side appears empty. This also
+  includes the protection previously shipped in the separate hotfix image.
+- Evaluate the DEBUG sync as a real second attempt. Report successful retries,
+  combine activities and avoid duplicate failure alerts. Do not treat network
+  failures immediately after an item operation as harmless skips.
+
+- Stop cancels the active mapping, not the scheduler. Cancelled runs have an
+  end time and do not clear a previous failure. Other mappings keep running;
+  the stopped mapping waits until its next scheduled interval.
+- Fix UIDs tracks repairs across interruptions, checks the replacement before
+  removing the original, and reports unfinished scans. Resume explicitly;
+  mappings with unresolved writes are held back from sync, diagnosis and Clear.
+
 ## v0.1.1-beta — 2026-12-20
 
 ### Added

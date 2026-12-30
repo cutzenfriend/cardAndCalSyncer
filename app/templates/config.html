@@ -28,6 +28,14 @@
   </div>
   <div class="gr col">
     <div class="gl">
+      <label class="gt" for="display_timezone">Display time zone</label>
+      <div class="gs">IANA time zone for event times and the Clear cutoff date. This does not change calendar data.</div>
+    </div>
+    <div class="gc"><input type="text" id="display_timezone" list="timezones" required placeholder="Europe/Berlin">
+      <datalist id="timezones"></datalist></div>
+  </div>
+  <div class="gr col">
+    <div class="gl">
       <div class="gt">Public base URL</div>
       <div class="gs">Only needed behind a reverse proxy, and for connecting Google. Leave it
         empty to use the address you are browsing. Google accepts
@@ -53,6 +61,11 @@
   <div class="gr narrowkeep">
     <div class="gl"><div class="gt">A sync fails</div></div>
     <div class="gc"><input type="checkbox" class="switch" id="al_fail" aria-label="Notify when a sync fails"></div>
+  </div>
+  <div class="gr narrowkeep">
+    <div class="gl"><label class="gt" for="al_hours">Reminder interval (hours)</label>
+      <div class="gs">Per mapping. A different failure is reported immediately, even before the next reminder.</div></div>
+    <div class="gc"><input type="number" id="al_hours" min="1" max="8760" step="1" required></div>
   </div>
   <div class="gr narrowkeep">
     <div class="gl"><div class="gt">Syncing recovers</div>
@@ -198,9 +211,14 @@ function generalClean(){
 }
 function fillGeneral(){
   $('interval').value=CFG.interval_seconds; $('enabled').checked=CFG.sync_enabled;
+  $('display_timezone').value=CFG.display_timezone||'Europe/Berlin';
+  api('/api/timezones').then(zones=>{
+    $('timezones').innerHTML=zones.map(zone=>`<option value="${esc(zone)}"></option>`).join('');
+  }).catch(()=>{}); // Manual entry still works without suggestions.
   $('baseurl').value=CFG.base_url||'';
   $('apprise').value=(CFG.alerts.apprise_urls||[]).join('\n');
   $('al_fail').checked=CFG.alerts.on_failure; $('al_rec').checked=CFG.alerts.on_recovery;
+  $('al_hours').value=CFG.alerts.reminder_hours ?? 6;
   $('al_drift').checked=CFG.alerts.on_drift!==false;
   const C=CFG.counts||{}; $('cnt_daily').checked=C.daily!==false;
   $('cnt_hour').value=(C.hour==null?3:C.hour);
@@ -210,18 +228,20 @@ function fillGeneral(){
   $('hk_runs').value   = H.keep_runs==null  ? 500 : H.keep_runs;
   $('hk_runlog').value = H.run_log_kb==null ? 256 : H.run_log_kb;
   showUsage();
-  ['interval','enabled','baseurl','apprise','al_fail','al_rec','al_drift','cnt_daily','cnt_hour',
+  ['interval','enabled','display_timezone','baseurl','apprise','al_fail','al_rec','al_hours','al_drift','cnt_daily','cnt_hour',
    'hk_logmb','hk_logkeep','hk_runs','hk_runlog']
     .forEach(id=>{ const el=$(id);
       const ev=(el.type==='checkbox'||el.tagName==='SELECT')?'change':'input';
       el.addEventListener(ev, generalDirty); });
 }
 async function saveGeneral(){
+  if(!$('al_hours').reportValidity() || !$('display_timezone').reportValidity()) return;
+  const display_timezone=$('display_timezone').value.trim();
   CFG.interval_seconds=parseInt($('interval').value)||300; CFG.sync_enabled=$('enabled').checked;
   CFG.base_url=$('baseurl').value.trim();
   CFG.alerts={apprise_urls:$('apprise').value.split('\n').map(s=>s.trim()).filter(Boolean),
               on_failure:$('al_fail').checked, on_recovery:$('al_rec').checked,
-              on_drift:$('al_drift').checked};
+              reminder_hours:Number($('al_hours').value), on_drift:$('al_drift').checked};
   CFG.counts={daily:$('cnt_daily').checked,
               hour:Math.max(0,Math.min(23,parseInt($('cnt_hour').value)||0))};
   const clamp=(v,lo,hi,dflt)=>Math.max(lo,Math.min(hi,parseInt(v)||dflt));
@@ -231,8 +251,9 @@ async function saveGeneral(){
                     run_log_kb:clamp($('hk_runlog').value,16,8192,256)};
   try{ await api('/api/config',{method:'POST',body:JSON.stringify(
         {interval_seconds:CFG.interval_seconds,sync_enabled:CFG.sync_enabled,
-         base_url:CFG.base_url,alerts:CFG.alerts,counts:CFG.counts,
+         base_url:CFG.base_url,display_timezone,alerts:CFG.alerts,counts:CFG.counts,
          housekeeping:CFG.housekeeping})});
+       CFG.display_timezone=display_timezone;
        $('genmsg').textContent='Saved'; generalClean(); showUsage(); }
   catch(e){ $('genmsg').textContent=e.message; }
 }
@@ -625,43 +646,133 @@ function clearDialog(pid, side){
       before a one-way first sync, then mirror from the other side.${acc.kind==='google'?' Clearing Google is best-effort.':''}</div>
     <label style="margin-top:12px">Which ${esc(one)}?<select id="clr-coll">${collOptions}</select></label>
     ${p.service==='calendar'
-      ? `<label style="margin-top:12px">Only items newer than (months)
-           <input id="clr-months" type="number" min="0" placeholder="0"></label>
-         <p class="hint">Empty or 0 clears everything.</p>`
-      : `<p class="hint">Contacts carry no date, so a time window does not apply.</p>`}
+      ? `<label style="margin-top:12px">Look back (months)
+           <input id="clr-months" type="number" min="0" max="24000" step="1" required value="0"></label>
+         <p class="hint">0 selects all dates. Otherwise, include the cutoff day (30 days per month) and all later events.</p>`
+      : `<p class="hint">Contacts have no date filter. All contacts are in scope.</p>`}
+    <label>Saved work on side ${side.toUpperCase()}<select id="clr-saved" disabled></select></label>
+    <p class="hint">One block per click. Finish the preview before deleting. No automatic backup.</p>
+    <p id="clr-msg" class="hint" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
+    <div id="clr-names"></div>
     <div class="row gap wrap" style="margin-top:16px">
       <button class="btn" id="clr-preview">Preview</button>
       <button class="btn danger filled" id="clr-confirm" disabled>Delete items</button>
-      <button class="btn" id="clr-cancel">Cancel</button>
-    </div>
-    <p id="clr-msg" class="hint"></p></div>`;
+      <button class="btn" id="clr-cancel">Close</button>
+    </div></div>`;
   document.body.appendChild(dlg);
-  dlg.addEventListener('keydown', e=>{ if(e.key==='Escape') dlg.remove(); });
-  const months=()=>{ const el=dlg.querySelector('#clr-months'); return el?(parseInt(el.value)||0):0; };
-  const coll=()=>dlg.querySelector('#clr-coll').value;
-  const msg=dlg.querySelector('#clr-msg'), confirmBtn=dlg.querySelector('#clr-confirm');
-  ['#clr-coll','#clr-months'].forEach(s=>{ const el=dlg.querySelector(s);
-    if(el) el.onchange=()=>{ confirmBtn.disabled=true; msg.textContent='Preview again after changing this.'; }; });
-  dlg.querySelector('#clr-cancel').onclick=()=>dlg.remove();
-  dlg.querySelector('#clr-preview').onclick=async()=>{
-    msg.textContent='Checking — this can take a while for large calendars.'; confirmBtn.disabled=true;
+  const get=id=>dlg.querySelector('#clr-'+id);
+  const coll=get('coll'), months=get('months'), msg=get('msg');
+  const preview=get('preview'), write=get('confirm'), cancel=get('cancel');
+  const saved=get('saved');
+  let busy=false, job=null, inputs=[], jobs=[];
+  function listSaved(){
+    saved.innerHTML='<option value="">'+(jobs.length?'Select to review…':'No saved work')+'</option>'+
+      jobs.map((r,i)=>`<option value="${i}">${esc(scope(r))} · ${esc(r.stage)} · ${r.processed}/${r.total} checked · ${r.deleted}/${r.count} deleted${r.rows.some(x=>x.blocked)?' · Sync blocked':''}</option>`).join('');
+    saved.value='';
+  }
+  async function loadSaved(){
+    busy=true;
+    controls();
     try{
-      const r=await api('/api/clear/preview',{method:'POST',body:JSON.stringify({pair:pid,side,months:months(),collection:coll()})});
-      let t=r.count+' item'+(r.count===1?'':'s')+' would be deleted from '+r.account+'.';
-      if(r.samples&&r.samples.length) t+=' For example: '+r.samples.slice(0,5).join(', ');
-      if(r.errors&&r.errors.length) t+=' Issues: '+r.errors.join('; ');
-      msg.textContent=t; confirmBtn.disabled = r.count===0;
-    }catch(e){ msg.textContent=e.message; }
+      const active=await api('/api/clear/active/'+encodeURIComponent(pid));
+      jobs=active.filter(r=>r.pair===pid && r.side===side);
+      listSaved();
+    }catch(e){ msg.textContent='Cannot load saved work: '+e.message; }
+    finally{ busy=false; controls(); }
+  }
+  saved.onchange=()=>{
+    if(busy) return;
+    if(saved.value===''){ reset(); return; }
+    const r=jobs[Number(saved.value)];
+    coll.value=r.collection??'';
+    if(months) months.value=String(r.months);
+    try{ show(r); controls(); }
+    catch(e){ reset(); msg.textContent=e.message; }
   };
-  confirmBtn.onclick=async()=>{
-    if(!confirm('Permanently delete these items from '+accNm+'? This cannot be undone.'))return;
-    msg.textContent='Deleting…';
+  const params=()=>({pair:pid,side,collection:coll.value||null,months:months?Number(months.value):0});
+  const matches=r=>r && r.token && Object.entries(params()).every(([k,v])=>r[k]===v);
+  function executable(){
+    return matches(job) && job.rows.length>0 &&
+      ((job.stage==='ready' && job.count>0) || job.stage==='deleting');
+  }
+  function nameFields(){
+    const rows=executable() && job.months===0 ? job.rows : [];
+    get('names').innerHTML=rows.map((row,i)=>`<label>Type the ${one} name exactly: <strong style="white-space:pre-wrap">${esc(row.label)}</strong> (${esc(row.collection)})
+      <input id="clr-name-${i}" type="text" autocomplete="off" spellcheck="false"></label>`).join('');
+    inputs=rows.map((row,i)=>get('name-'+i));
+    for(const input of inputs) input.oninput=controls;
+  }
+  function canWrite(){
+    return executable() && (job.months>0 || job.rows.every((row,i)=>row.label && inputs[i]?.value===row.label));
+  }
+  function controls(){
+    for(const el of [coll,months,cancel,...inputs]) if(el) el.disabled=busy;
+    saved.disabled=busy || !jobs.length;
+    preview.disabled=busy || job?.stage==='deleting';
+    preview.textContent=job?.stage==='preview'?'Continue preview':'New preview';
+    write.disabled=busy || !canWrite();
+    write.textContent=job?.stage==='deleting'?'Continue deletion':'Delete items';
+  }
+  function reset(){
+    saved.value='';
+    job=null;
+    nameFields();
+    msg.textContent='Preview again after changing the selection.';
+    controls();
+  }
+  for(const el of [coll,months]) if(el) el.oninput=el.onchange=reset;
+  dlg.addEventListener('keydown', e=>{ if(e.key==='Escape' && !busy) dlg.remove(); });
+  cancel.onclick=()=>{ if(!busy) dlg.remove(); };
+  function scope(r){
+    const period=r.months ? `Look back ${r.months} month(s) · On or after ${r.cutoff} (inclusive, ${r.timezone})` :
+      (months?'All dates':'All contacts');
+    return `${r.account} · Side ${side.toUpperCase()} · ${r.collection??'All mapped '+what} · ${period}`;
+  }
+  function show(r){
+    if(!matches(r)) throw new Error('Selection mismatch. Reopen Clear to review saved work.');
+    job=r;
+    nameFields();
+    const stage={preview:'Preview incomplete',ready:'Preview complete',deleting:'Deletion incomplete',done:'Finished'};
+    const lines=[scope(r),`${stage[r.stage]} · Processed: ${r.processed}/${r.total} · Selected: ${r.count}`,
+      `Deleted: ${r.deleted} (${r.deleted_now} this block)`];
+    for(const x of r.rows){
+      lines.push('',`${x.label} (${x.collection}) · Selected: ${x.selected} · Deleted: ${x.deleted} · Pending: ${x.pending}`);
+      if(x.processed!=null) lines.push(`Checked: ${x.processed}/${x.total}`);
+      if(months) lines.push(`Outside range: ${x.outside} · Protected series: ${x.protected} · Invalid date: ${x.invalid}`);
+      lines.push(`Unreadable: ${x.unreadable} · Changed: ${x.changed} · Failed: ${x.failed}`,
+        `Sync status · Reset: ${x.reset?'yes':'no'}${x.blocked?' · Sync blocked':''}`);
+    }
+    if(r.errors.length) lines.push('',`Errors (${r.errors.length}):`,...r.errors);
+    msg.textContent=lines.join('\n');
+  }
+  async function submit(deleting){
+    if(busy || (months && !months.reportValidity())) return;
+    const body=params();
+    if(deleting){
+      if(!canWrite() || !confirm(`${scope(job)}\nSelected: ${job.count}. Already deleted: ${job.deleted}.\nProceed with permanent deletion? This cannot be undone.`)) return;
+      const names=Object.fromEntries(inputs.map((input,i)=>[job.rows[i].collection,input.value]));
+      Object.assign(body,{token:job.token,confirmed:true,names});
+    }else if(job?.stage==='preview' && matches(job)) body.token=job.token;
+    busy=true;
+    controls();
+    msg.textContent=deleting?'Processing deletion…':'Checking items…';
     try{
-      const r=await api('/api/clear',{method:'POST',body:JSON.stringify({pair:pid,side,months:months(),collection:coll()})});
-      toast('Deleted '+r.deleted+' item'+(r.deleted===1?'':'s')+' from '+r.account);
-      dlg.remove();
-    }catch(e){ msg.textContent=e.message; }
-  };
+      const r=await api(deleting?'/api/clear':'/api/clear/preview',{method:'POST',body:JSON.stringify(body)});
+      if(body.token && body.token!==r.token) throw new Error('Clear token mismatch.');
+      show(r);
+      jobs=jobs.filter(item=>item.token!==r.token);
+      if(r.stage!=='done') jobs.unshift(r);
+      listSaved();
+    }catch(e){
+      jobs=[];
+      saved.innerHTML='<option>Reopen to reload saved work</option>';
+      reset();
+      msg.textContent=e.message+' Reopen Clear to check saved progress before retrying.';
+    }finally{ busy=false; controls(); }
+  }
+  preview.onclick=()=>submit(false);
+  write.onclick=()=>submit(true);
+  loadSaved();
 }
 
 function fixDialog(pid){
@@ -676,7 +787,8 @@ function fixDialog(pid){
     <div class="note warn">Rewrites items whose UID is longer than the limit to a short one — for
       example the 64-character Outlook UIDs that iCloud rejects with "Not Found". The item keeps
       its content but gets a new identity on the side you choose. Run it on the side that holds
-      them, usually the source, then sync.</div>
+      them, usually the source, then sync only after all issues are resolved.</div>
+    <div class="hint">Each click checks up to 10,000 items. After a restart, select the same settings, preview again and confirm to resume.</div>
     <div class="grid2" style="margin-top:12px">
       <label>Side<select id="fix-side">
         <option value="a">A — ${esc(accName(p.a))}</option>
@@ -689,32 +801,71 @@ function fixDialog(pid){
       <button class="btn danger filled" id="fix-confirm" disabled>Rewrite UIDs</button>
       <button class="btn" id="fix-cancel">Cancel</button>
     </div>
-    <p id="fix-msg" class="hint"></p></div>`;
+    <p id="fix-msg" class="hint" role="status"></p>
+    <strong>Recent repairs for this pair</strong>
+    <div class="hint" id="fix-history" style="white-space:pre-line;overflow-wrap:anywhere"></div></div>`;
   document.body.appendChild(dlg);
-  dlg.addEventListener('keydown', e=>{ if(e.key==='Escape') dlg.remove(); });
-  const body=()=>({pair:pid, side:dlg.querySelector('#fix-side').value,
-    collection:dlg.querySelector('#fix-coll').value, threshold:parseInt(dlg.querySelector('#fix-th').value)||50});
-  const msg=dlg.querySelector('#fix-msg'), confirmBtn=dlg.querySelector('#fix-confirm');
-  ['#fix-side','#fix-coll','#fix-th'].forEach(s=>{ const el=dlg.querySelector(s);
-    if(el) el.onchange=()=>{ confirmBtn.disabled=true; msg.textContent='Preview again after changing this.'; }; });
-  dlg.querySelector('#fix-cancel').onclick=()=>dlg.remove();
-  dlg.querySelector('#fix-preview').onclick=async()=>{
-    msg.textContent='Checking — this reads every item and can take a while.'; confirmBtn.disabled=true;
+  const get=id=>dlg.querySelector('#fix-'+id);
+  const side=get('side'), coll=get('coll'), threshold=get('th');
+  const preview=get('preview'), write=get('confirm'), cancel=get('cancel'), msg=get('msg');
+  let historyVersion=0;
+  async function loadHistory(){
+    const version=++historyVersion;
     try{
-      const r=await api('/api/repair/preview',{method:'POST',body:JSON.stringify(body())});
-      let t=r.count+' item'+(r.count===1?'':'s')+' on '+r.account+' have UIDs longer than '+r.threshold+' characters.';
-      if(r.samples&&r.samples.length) t+=' For example: '+r.samples.slice(0,5).join(', ');
-      if(r.errors&&r.errors.length) t+=' Issues: '+r.errors.slice(0,3).join('; ');
-      msg.textContent=t; confirmBtn.disabled = r.count===0;
+      const rows=await api('/api/repair-history/'+encodeURIComponent(pid));
+      if(version!==historyVersion) return;
+      get('history').textContent=rows.slice(0,5).map(row=>
+        `${row.collection} · ${row.status} · ${row.updated_at}`
+      ).join('\n') || 'No repairs yet.';
+    }catch(e){ if(version===historyVersion) get('history').textContent='Repair history unavailable.'; }
+  }
+  loadHistory();
+  let busy=false, token=null, found=false, canWrite=false, repairing=false, previewing=false;
+  function controls(){
+    for(const el of [side,coll,threshold,cancel]) el.disabled=busy;
+    preview.disabled=busy;
+    write.disabled=busy || !canWrite;
+    preview.textContent=previewing ? 'Continue preview' : 'Preview';
+    write.textContent=repairing ? 'Continue repair' : 'Rewrite UIDs';
+  }
+  function reset(){
+    token=null; found=canWrite=repairing=previewing=false;
+    msg.textContent='Preview again after changing this.';
+    controls();
+  }
+  for(const el of [side,coll,threshold]) el.oninput=el.onchange=reset;
+  dlg.addEventListener('keydown', e=>{ if(e.key==='Escape' && !busy) dlg.remove(); });
+  cancel.onclick=()=>dlg.remove();
+  async function run(execute){
+    if(busy || (execute && !canWrite)) return;
+    const body={pair:pid, side:side.value, collection:coll.value, threshold:parseInt(threshold.value)||50};
+    if(execute){
+      if(!confirm((repairing?'Continue rewriting':'Rewrite')+' UIDs on '+accName(body.side==='a'?p.a:p.b)+'?')) return;
+      repairing=true;
+    }else if(!previewing) reset();
+    if(token!=null) body.continuation=token;
+    busy=true; controls();
+    msg.textContent=execute?'Rewriting…':'Checking…';
+    try{
+      const r=await api(execute?'/api/repair':'/api/repair/preview',{method:'POST',body:JSON.stringify(body)});
+      token=r.complete ? null : r.continuation;
+      found=found || r.count>0 || r.pending>0;
+      previewing=!execute && !r.complete;
+      repairing=execute && !r.complete;
+      canWrite=execute ? repairing : r.complete && found;
+      let t=(execute?'Repair':'Preview')+(r.complete?' complete. ':' incomplete. ');
+      t+=`Checked: ${r.processed} · Long UIDs: ${r.count} · Repaired: ${r.fixed} · Pending: ${r.pending} · Conflicts: ${r.conflicts} · Errors: ${r.errors.length}.`;
+      if(r.samples?.length) t+=' Examples: '+r.samples.slice(0,5).join(', ')+'.';
+      if(r.errors.length) t+=' Issues: '+r.errors.slice(0,3).join('; ');
+      if(r.notes?.length) t+=' '+(Array.isArray(r.notes)?r.notes.join(' '):r.notes);
+      if(!r.complete) t+=execute?' Continue repair to resume.':' Preview again to continue.';
+      if(r.pending || r.conflicts || r.errors.length) t+=' Resolve outstanding issues before syncing.';
+      msg.textContent=t;
     }catch(e){ msg.textContent=e.message; }
-  };
-  confirmBtn.onclick=async()=>{
-    if(!confirm('Rewrite these UIDs on '+accName(body().side==='a'?p.a:p.b)+'? Then run a sync.'))return;
-    msg.textContent='Rewriting…';
-    try{ const r=await api('/api/repair',{method:'POST',body:JSON.stringify(body())});
-      toast('Rewrote '+r.fixed+' UID'+(r.fixed===1?'':'s')+' — now run a sync'); dlg.remove();
-    }catch(e){ msg.textContent=e.message; }
-  };
+    finally{ busy=false; controls(); if(execute) loadHistory(); }
+  }
+  preview.onclick=()=>run(false);
+  write.onclick=()=>run(true);
 }
 
 async function delPair(pid){

@@ -17,7 +17,10 @@ from typing import Any
 
 import aiohttp
 
+import confgen
+import contact_guard
 import enrich
+from mapping_safety import checked_deltas, linked_mappings
 
 log = logging.getLogger("cacs.diagnose")
 
@@ -50,6 +53,18 @@ def _verdict(results: list[dict]) -> tuple[str, str]:
     return ("mixed", "Mixed results — see the details below.")
 
 
+def probe_hold(cfg, pair_id, collection):
+    pair = cfg['pairs'][pair_id]
+    mappings = [m for m in pair.get('collections', []) if m[0] == collection]
+    if len(mappings) != 1:
+        return 'Missing or ambiguous contact mapping'
+    for pid, mapping in [(pair_id, mappings[0]), *linked_mappings(cfg, pair_id, collection)]:
+        path = contact_guard.guard_path(confgen.STATUS_PATH, pid, cfg['pairs'][pid], mapping)
+        if path.exists():
+            return 'Contact UID guard active; upload probes disabled'
+    return None
+
+
 async def probe_target(store, pair_id: str, collection: str) -> dict[str, Any]:
     cfg = store.get()
     pair = cfg["pairs"].get(pair_id)
@@ -58,6 +73,8 @@ async def probe_target(store, pair_id: str, collection: str) -> dict[str, Any]:
     svc = pair.get("service", "contacts")
     if svc != "contacts":
         return {"error": "probe currently only diagnoses contact (CardDAV) targets"}
+    if hold := probe_hold(cfg, pair_id, collection):
+        return {"error": hold}
     accs = cfg["accounts"]
 
     # target = the Google side (where creates are rejected); source = the other
@@ -75,7 +92,11 @@ async def probe_target(store, pair_id: str, collection: str) -> dict[str, Any]:
     deltas = enrich._collection_deltas(pair_id)
     if not deltas:
         return {"error": "Run 'Load collections' first (no discovery cache)"}
-    pair_delta = deltas.get(collection, ({}, {}))
+    mapping = next(m for m in pair['collections'] if m[0] == collection)
+    try:
+        pair_delta = checked_deltas(deltas, mapping)
+    except ValueError as exc:
+        return {"error": str(exc)}
     tconf = enrich.build_collection_config(tgt_id, tgt, svc, pair_delta[0 if tkey == "a" else 1])
     sconf = enrich.build_collection_config(src_id, src, svc, pair_delta[0 if skey == "a" else 1])
     if not tconf:
@@ -116,6 +137,8 @@ async def probe_target(store, pair_id: str, collection: str) -> dict[str, Any]:
             "cacs-probe-" + uuid.uuid4().hex[:10], ["N:Probe;CaCs;;;", "FN:CaCs Probe"]))))
 
         for label, item in tests:
+            if hold := probe_hold(cfg, pair_id, collection):
+                return {"error": hold, "results": results}
             try:
                 href, etag = await tstor.upload(item)
                 entry = {"label": label, "ok": True, "detail": "accepted ✓"}

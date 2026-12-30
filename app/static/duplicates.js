@@ -1,0 +1,285 @@
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  function node(tag, text, cls) {
+    const el = document.createElement(tag);
+    if (text != null) el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  }
+  function button(text, fn, cls = '') {
+    const b = node('button', text, 'btn ' + cls);
+    b.type = 'button';
+    b.onclick = fn;
+    return b;
+  }
+  async function post(action, data) {
+    const response = await fetch('/api/duplicates/' + action, {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data)
+    });
+    if (!response.headers.get('content-type')?.includes('json')) throw Error('Unexpected response. Check your session.');
+    const result = await response.json();
+    if (!response.ok) throw Error(result.detail || response.statusText);
+    return result;
+  }
+  async function run(task) {
+    if ($('workspace').inert) return;
+    $('workspace').inert = true;
+    $('notice').setAttribute('role', 'status');
+    $('notice').className = '';
+    $('notice').textContent = 'Working…';
+    try {
+      $('notice').textContent = await task() || '';
+    } catch (error) {
+      $('notice').className = 'error';
+      $('notice').setAttribute('role', 'alert');
+      $('notice').textContent = error.message;
+      $('notice').scrollIntoView({block:'center'});
+    } finally {
+      $('workspace').inert = false;
+    }
+  }
+  function confirmPlan(action, title, {token, summary, changes}) {
+    const dialog = $('plan');
+    const heading = node('h2', title + ' preview');
+    heading.id = 'plan-title';
+    const list = node('ul');
+    changes.forEach(change => list.append(node('li', change)));
+    const controls = node('div', null, 'dup-row');
+    controls.append(button('Cancel', () => dialog.close()), button('Confirm ' + title.toLowerCase(), () => {
+      dialog.close();
+      run(async () => {
+        reset();
+        try {
+          const result = await post(action, {token, confirm:true});
+          return refreshAfter(result.message);
+        } catch (error) {
+          throw Error(await refreshAfter(error.message + ' Check history before retrying.'));
+        }
+      });
+    }, 'danger filled'));
+    dialog.replaceChildren(heading, node('p', summary), list, controls);
+    dialog.showModal();
+  }
+
+  async function loadHistory() {
+    const data = await post('history', {});
+    $('days').value = data.days;
+    $('records').replaceChildren(...data.items.map(record));
+    if (!data.items.length) $('records').append(node('p', 'No backups yet.'));
+  }
+  async function refreshAfter(message) {
+    $('records').replaceChildren();
+    try {
+      await loadHistory();
+    } catch (error) {
+      throw Error(message + ' History unavailable: ' + error.message);
+    }
+    return message;
+  }
+  function update(action, data) {
+    run(async () => refreshAfter((await post(action, data)).message));
+  }
+  $('refresh').onclick = () => run(loadHistory);
+  $('retention').onsubmit = event => {
+    event.preventDefault();
+    update('retention', {days:$('days').valueAsNumber});
+  };
+  function record(item) {
+    const {token, cards, pinned} = item;
+    const box = node('article');
+    const when = typeof item.created === 'number' ? new Date(item.created*1000).toLocaleString() : item.created;
+    const title = `${when} · ${item.status} · ${cards.length} cards`;
+    const row = node('div', null, 'dup-row');
+    const link = node('a', 'Download backup', 'btn small');
+    link.href = '/api/duplicates/download/' + encodeURIComponent(token);
+    link.download = '';
+    row.append(link, button(pinned ? 'Unpin' : 'Pin', () => update('pin', {token, pinned:!pinned}), 'small'));
+    box.append(node('h3', title + (pinned ? ' · Pinned' : '')), row);
+    if (item.can_resume) {
+      if (item.resume_hint) box.append(node('p', item.resume_hint));
+      row.append(button('Resume', () => confirmPlan('resume', 'Resume', {
+        token, summary:title + '. Continue the unfinished operation? This may change or delete contacts.',
+        changes:[item.resume_hint, ...cards.map(c => c.label)].filter(Boolean)
+      }), 'small'));
+    }
+    const recovery = item.status === 'failed' && item.can_resume === true && item.can_restore_all === true;
+    const legacy = item.status === 'paused' && item.can_restore_all === undefined &&
+      cards.every(c => c.restorable === undefined);
+    const regular = item.can_restore && (item.status === 'complete' || legacy);
+    if (regular || recovery) {
+      const restore = (label, ids) => button(label, () => run(async () => {
+        const plan = await post('restore_preview', {token, ids});
+        confirmPlan('restore', 'Restore', plan);
+      }), 'small');
+      const eligible = card => card.restorable !== false;
+      const whole = recovery || (item.can_restore_all !== false && cards.every(eligible));
+      if (whole) row.append(restore('Restore all', []));
+      if (!regular || !cards.some(eligible)) return box;
+      const details = node('details');
+      details.append(node('summary', 'Select cards or groups'));
+      details.ontoggle = () => {
+        if (!details.open || details.childElementCount > 1) return;
+        const byGroup = new Map();
+        for (const card of cards) {
+          if (!byGroup.has(card.group)) byGroup.set(card.group, []);
+          byGroup.get(card.group).push(card);
+        }
+        for (const [group, members] of byGroup) {
+          const field = node('fieldset');
+          field.append(node('legend', 'Group ' + group));
+          if (members.every(eligible) && (whole || members.length < cards.length)) {
+            field.append(restore('Restore group', members.map(c => c.id)));
+          }
+          for (const card of members) {
+            const line = node('p', null, 'dup-row');
+            line.append(node('span', card.label + ' · ' + card.id));
+            if (eligible(card)) line.append(restore('Restore card', [card.id]));
+            field.append(line);
+          }
+          details.append(field);
+        }
+      };
+      box.append(details);
+    }
+    return box;
+  }
+  run(loadHistory);
+
+  const size = 12;
+  let groups = [], page = 0;
+  const scope = () => JSON.parse($('book').selectedOptions[0].dataset.scope);
+  function reset() {
+    groups = [];
+    page = 0;
+    $('results').hidden = true;
+    $('query').value = '';
+    $('review').replaceChildren();
+    $('groups').replaceChildren();
+  }
+  if ($('book')) {
+    $('book').onchange = reset;
+    $('scan').onclick = () => run(async () => {
+      reset();
+      const data = await post('scan', scope());
+      groups = data.groups;
+      $('backups').textContent = data.backups.length ? 'Backup destinations: ' + data.backups.join(', ') : '';
+      $('results').hidden = false;
+      renderList();
+    });
+  }
+  $('query').oninput = () => { page = 0; renderList(); };
+  function renderList() {
+    const q = $('query').value.trim().toLowerCase();
+    const matches = groups.filter(g => !q || [g.label, ...g.cards.flatMap(c =>
+      [c.label, ...Object.values(c.fields).flat()])].join(' ').toLowerCase().includes(q));
+    const start = page * size;
+    $('groups').replaceChildren();
+    $('groups').scrollTop = 0;
+    $('review').replaceChildren();
+    $('count').textContent = matches.length ? `${start+1}–${Math.min(start+size,matches.length)} of ${matches.length} groups` :
+      (groups.length ? 'No matching groups.' : 'No duplicates found.');
+    for (const group of matches.slice(start, start+size)) {
+      const b = button(group.label, () => {
+        for (const item of $('groups').children) item.setAttribute('aria-pressed', String(item === b));
+        review(group);
+      });
+      $('groups').append(b);
+    }
+    const prev = button('Previous', () => { page--; renderList(); }, 'small');
+    const next = button('Next', () => { page++; renderList(); }, 'small');
+    prev.disabled = !page;
+    next.disabled = start + size >= matches.length;
+    $('pager').replaceChildren(...(matches.length > size ? [prev, next] : []));
+    $('groups').firstChild?.click();
+  }
+  function review(group) {
+    const pane = $('review');
+    pane.replaceChildren(node('h2', group.label), node('p', `${group.cards.length} cards · Confidence: ${group.confidence}`),
+      node('p', 'Choose one main card per address book and resolve each conflict. Across books, keep cards with matching UIDs.'));
+    const keepers = new Map(), choices = new Map();
+    const books = new Set(group.cards.map(c => c.book));
+    const conflicts = Object.entries(group.conflicts);
+    const personal = group.cards.some(c => c.account_match);
+    const consent = node('input');
+    consent.type = 'checkbox';
+    const reason = node('p');
+    pane.append(reason);
+    if (personal) pane.append(node('p', 'An account email is only a clue. Verify the original and protect one personal main card in each book. A recommendation alone is not enough.'));
+    const preview = button('Preview merge', () => run(async () => {
+      const data = await post('preview', {...scope(), group:group.id,
+        ...(consent.checked ? {confirm_protected:true} : {}),
+        keepers:Object.fromEntries(keepers), choices:Object.fromEntries(choices)});
+      confirmPlan('apply', 'Merge', data);
+    }), 'primary');
+    function validate() {
+      const selected = group.cards.filter(c => keepers.get(c.book) === c.id);
+      const uids = new Set(selected.map(c => c.fields.UID?.[0]));
+      reason.textContent = group.blocked_reason || (group.indirect ? 'No email or phone is shared by all cards. Resolve indirect matches in the address books first.' :
+        group.cards.some(c => c.unsupported) ? 'Only individual contacts can be merged.' :
+        group.cards.some(c => c.protected && !selected.includes(c)) ? 'Multiple protected cards in one book. Merge blocked.' :
+        personal && selected.some(c => !c.protected) ? 'Still to protect: ' + selected.filter(c => !c.protected).map(c => c.book).join(', ') :
+        uids.size > 1 ? 'UIDs differ. Select matching originals or stop.' : '');
+      preview.disabled = !!reason.textContent || keepers.size !== books.size || choices.size !== conflicts.length;
+    }
+    let index = 0;
+    function section(key, store) {
+      const field = node('fieldset');
+      field.append(node('legend', key));
+      pane.append(field);
+      const name = 'option-' + index++;
+      return (container, text, value, checked=false) => {
+        const label = node('label', null, 'chk');
+        const radio = node('input');
+        radio.type = 'radio';
+        radio.name = name;
+        radio.checked = checked;
+        if (checked) store.set(key, value);
+        radio.onchange = () => { store.set(key, value); validate(); };
+        label.append(radio, text);
+        container.append(label);
+        field.append(container);
+        return radio;
+      };
+    }
+    for (const book of books) {
+      const add = section(book, keepers);
+      const cards = group.cards.filter(c => c.book === book);
+      const fixed = cards.find(c => c.protected);
+      for (const card of cards) {
+        const box = node('article');
+        const radio = add(box, 'Keep ' + card.label, card.id, !group.blocked_reason &&
+          (fixed ? fixed === card : cards.length === 1 || card.recommended));
+        radio.disabled = !!fixed || !!group.blocked_reason;
+        const action = card.protected ? 'Remove protection' : personal ? 'Protect as personal main card' : 'Protect';
+        if (card.locked) box.append(node('strong', ' Built-in protection cannot be removed.'));
+        else if (!fixed || card.protected) box.append(button(action, () => run(async () => {
+          const result = await post('protect', {...scope(), id:card.id, protected:!card.protected});
+          if (card.protected) {
+            // Intrinsic safeguards may still apply. Never assume a card is writable.
+            reset();
+            return result.message + ' Scan again to check protection.';
+          }
+          card.protected = true;
+          review(group);
+          return result.message;
+        }), 'small'));
+        if (card.protected) box.append(node('strong', ' Protected '));
+        if (card.recommended && !fixed) box.append(node('small', 'Recommended'));
+        for (const [key, values] of Object.entries(card.fields)) box.append(node('div', key + ': ' + values.join(' · ')));
+      }
+    }
+    if (conflicts.length) pane.append(node('h3', 'Resolve conflicts'));
+    for (const [key, values] of conflicts) {
+      const add = section(key, choices);
+      for (const value of values) add(node('div'), value || '(empty)', value);
+    }
+    if (group.cards.some(c => c.protected)) {
+      const label = node('label', null, 'chk');
+      label.append(consent, 'Allow adding missing fields to protected cards');
+      pane.append(node('p', 'Protected originals must stay. Keep their existing values. Leave unchecked to require no changes.'), label);
+    }
+    pane.append(preview);
+    validate();
+  }
+})();

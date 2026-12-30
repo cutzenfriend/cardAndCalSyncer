@@ -28,12 +28,13 @@ SECRET_FIELDS = {"password", "client_secret", "client_id"}
 DEFAULT_CONFIG: dict[str, Any] = {
     "interval_seconds": 300,
     "sync_enabled": True,
+    "display_timezone": "Europe/Berlin",
     "base_url": "",  # optional public URL for OAuth redirects (e.g. https://cacs.example.com)
     "auth": {"username": "", "pw_salt": "", "pw_hash": "", "secret": ""},
     "accounts": {},
     "pairs": {},
     "alerts": {"apprise_urls": [], "on_failure": True, "on_recovery": True,
-               "on_drift": True},
+               "on_drift": True, "reminder_hours": 6},
     "counts": {"daily": True, "hour": 3},
     # Housekeeping: how much history to keep so /data and /logs stay bounded.
     "housekeeping": {"log_max_mb": 8, "log_keep": 2, "keep_runs": 500,

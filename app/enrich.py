@@ -20,6 +20,7 @@ from typing import Any
 
 import aiohttp
 
+from calendar_data import describe
 from store import storage_name, vpair_name
 
 log = logging.getLogger("cacs.enrich")
@@ -40,25 +41,11 @@ def _field(text: str, name: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
-def _fmt_dt(v: str | None) -> str | None:
-    if not v:
-        return None
-    m = re.match(r"(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2}))?", v)
-    if not m:
-        return v
-    y, mo, d, hh, mi = m.groups()
-    s = f"{y}-{mo}-{d}"
-    return f"{s} {hh}:{mi}" if hh else s
-
-
-def parse_item(raw: str) -> tuple[str | None, str | None]:
+def parse_item(raw: str, zone: str = "Europe/Berlin") -> tuple[str | None, str | None]:
     """Return (title, subtitle) from an iCal/vCard payload."""
-    text = _unfold(raw)
-    if "BEGIN:VCARD" in text:
-        return _field(text, "FN"), None
-    title = _field(text, "SUMMARY")
-    sub = _fmt_dt(_field(text, "DTSTART"))
-    return title, sub
+    if (raw or "").lstrip().upper().startswith("BEGIN:VCARD"):
+        return _field(_unfold(raw), "FN"), None
+    return describe(raw, zone)
 
 
 # --- status / cache readers ------------------------------------------------
@@ -176,7 +163,7 @@ async def enrich(store, db, items: list[dict[str, Any]]) -> None:
                         continue
                     storage = await storage_instance_from_config(sconf, create=False, connector=conn)
                     item, _etag = await storage.get(href)
-                    title, sub = parse_item(item.raw)
+                    title, sub = parse_item(item.raw, cfg.get("display_timezone", "Europe/Berlin"))
                     if title:
                         break
                 if title:
@@ -234,7 +221,7 @@ async def resolve(store, db, pair_id: str, collection: str | None = None) -> dic
                         n += 1
                         try:
                             item, _ = await storage.get(href)
-                            title, sub = parse_item(item.raw)
+                            title, sub = parse_item(item.raw, cfg.get("display_timezone", "Europe/Berlin"))
                             if title and item.uid:
                                 for key in keys:
                                     resolved += db.set_titles_by_uid(key, item.uid, title, sub)

@@ -14,6 +14,9 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any
 
+from zoneinfo import available_timezones
+
+import clear_journal
 import confgen
 import counts as counts_mod
 
@@ -25,6 +28,8 @@ from fastapi.templating import Jinja2Templates
 
 from auth import COOKIE_NAME, REMEMBER_AGE, Auth
 from db import Database
+import repair_journal
+import incidents
 import runner as runner_mod
 from runner import ROLLING_LOG, Runner
 from store import ConfigStore
@@ -123,6 +128,16 @@ def _housekeeping() -> None:
         log.exception("Housekeeping failed")
 
 
+async def _reminder_scheduler() -> None:
+    # Independent of the sync schedule: a parked mapping still needs reminders.
+    while True:
+        try:
+            incidents.remind(db.path, store.get())
+        except Exception as exc:
+            log.error("Could not check sync reminders (%s)", type(exc).__name__)
+        await asyncio.sleep(60)
+
+
 async def _counts_scheduler() -> None:
     """Run one item-count check per day, at the configured local hour.
 
@@ -164,11 +179,17 @@ async def lifespan(app: FastAPI):
     _bg_tasks.add(task)
     _housekeeping()                       # one pass on boot, then daily
     ctask = asyncio.create_task(_counts_scheduler())
-    _bg_tasks.add(ctask)
+    reminders = asyncio.create_task(_reminder_scheduler())
+    _bg_tasks.update((ctask, reminders))
     log.info("%s started – data dir: %s", APP_NAME, DATA_DIR)
-    yield
-    task.cancel()
-    ctask.cancel()
+    try:
+        yield
+    finally:
+        task.cancel()
+        ctask.cancel()
+        reminders.cancel()
+        await asyncio.gather(task, ctask, reminders, return_exceptions=True)
+        _bg_tasks.difference_update((task, ctask, reminders))
 
 
 app = FastAPI(title=APP_NAME, lifespan=lifespan)
@@ -248,6 +269,18 @@ def _status_payload() -> dict[str, Any]:
         "totals": db.stats(),
         "last_run": dict(last) if last else None,
         "auth_blocks": _auth_blocks(cfg),
+        "duplicate_progress": (runner.duplicates.service.progress()
+                               if runner.duplicates.service is not None else []),
+        "duplicate_blocks": [
+            f"{pair.get('name') or pid} · {(pair.get('labels') or {}).get(short) or short}"
+            for pid, short in runner.duplicates.holds()
+            for pair in [cfg["pairs"].get(pid, {})]
+        ],
+        "clear_blocks": [
+            f"{pair.get('name') or pid} · {(pair.get('labels') or {}).get(short) or short}"
+            for pid, short in clear_journal.holds(db.path)
+            for pair in [cfg["pairs"].get(pid, {})]
+        ],
     }
 
 
@@ -370,11 +403,18 @@ def google_oauth_start(account: str, request: Request, _: str = Depends(require_
     return RedirectResponse(f"{GOOGLE_AUTH_URL}?{params}", status_code=303)
 
 
-def _google_complete(request: Request, acc_id: str, code: str) -> None:
+async def _google_complete(request: Request, acc_id: str, code: str) -> None:
     """Exchange an auth code for tokens, store them, mark the account connected.
 
     Raises ValueError('unknown_account'|'no_refresh_token') for handled cases.
     """
+    def available():
+        for pid, pair in store.get()["pairs"].items():
+            if acc_id in (pair.get("a"), pair.get("b")) and any(
+                    p == pid for p, _ in runner.duplicates.active):
+                raise ValueError("Finish duplicate maintenance before reconnecting")
+
+    available()
     acc = store.account(acc_id)
     if not acc or acc.get("kind") != "google":
         raise ValueError("unknown_account")
@@ -388,11 +428,21 @@ def _google_complete(request: Request, acc_id: str, code: str) -> None:
     req = urllib.request.Request(
         GOOGLE_TOKEN_URL, data=body,
         headers={"Content-Type": "application/x-www-form-urlencoded"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        token = json.load(r)
+    def exchange():
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.load(r)
+
+    token = await asyncio.to_thread(exchange)
+    available()
+    if store.account(acc_id) != acc:
+        raise ValueError("Account changed during authorization")
     if not token.get("refresh_token"):
         raise ValueError("no_refresh_token")
-    _write_google_token(acc_id, token)
+    async with runner.duplicates.serial:
+        await runner.duplicates.verify_google(acc_id, acc, token)
+        if store.account(acc_id) != acc or runner.busy:
+            raise ValueError("Account changed or sync busy. Try reconnecting later.")
+        _write_google_token(acc_id, token)
     accounts = store.get()["accounts"]
     accounts[acc_id]["google_connected"] = True
     store.replace("accounts", accounts)
@@ -408,7 +458,7 @@ def _parse_oauth_response(pasted: str) -> tuple[str | None, str | None]:
 
 
 @app.get("/oauth/google/callback")
-def google_oauth_callback(request: Request, _: str = Depends(require_page),
+async def google_oauth_callback(request: Request, _: str = Depends(require_page),
                           code: str | None = None, state: str | None = None,
                           error: str | None = None):
     if error:
@@ -417,7 +467,7 @@ def google_oauth_callback(request: Request, _: str = Depends(require_page),
     if not data or "acc" not in data or not code:
         return RedirectResponse("/config?google=error&msg=invalid_state", status_code=303)
     try:
-        _google_complete(request, data["acc"], code)
+        await _google_complete(request, data["acc"], code)
     except ValueError as e:
         return RedirectResponse(f"/config?google=error&msg={urllib.parse.quote(str(e))}", status_code=303)
     except Exception as exc:
@@ -441,7 +491,7 @@ async def google_finish(request: Request, _: str = Depends(require_api)):
     if not code:
         raise HTTPException(400, "No 'code=' found in the pasted URL")
     try:
-        _google_complete(request, acc_id, code)
+        await _google_complete(request, acc_id, code)
     except ValueError as e:
         msg = {"no_refresh_token": "No refresh token returned — revoke CaCs under your "
                "Google account's third-party access, then connect again.",
@@ -460,6 +510,60 @@ def dashboard(request: Request, _: str = Depends(require_page)):
         "runs": [dict(r) for r in db.list_runs(limit=10, kind="sync")],
         "activities": [dict(a) for a in db.recent_activities(limit=15)],
     })
+
+
+_PRIVATE = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+
+
+@app.get("/duplicates", response_class=HTMLResponse)
+def duplicates_page(request: Request, _: str = Depends(require_page)):
+    books = []
+    for key, pair in store.get()["pairs"].items():
+        if pair.get("service") != "contacts":
+            continue
+        for mapping in pair.get("collections", []):
+            if mapping and confgen.mapping_dirconf(mapping, pair)[0] == "both":
+                books.append({"pair": key, "collection": mapping[0],
+                              "label": f"{pair.get('name') or key} · {mapping[0]}"})
+    return templates.TemplateResponse(request, "duplicates.html", {"books": books}, headers=_PRIVATE)
+
+
+@app.post("/api/duplicates/{action}")
+async def duplicates_action(action: str, request: Request, _: str = Depends(require_api)):
+    from dup_api import WRITES, LOCAL
+    if action not in WRITES | LOCAL | {"scan", "preview", "restore_preview", "protect"}:
+        raise HTTPException(404, "Unknown operation")
+    if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+        raise HTTPException(403, "Same-origin requests only")
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "JSON required")
+    try:
+        data = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Invalid JSON")
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Expected an object")
+    try:
+        result = await runner.duplicates.run(action, data)
+        return JSONResponse(result, headers=_PRIVATE)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    except Exception as exc:
+        log.warning("Duplicate operation %s failed (%s)", action, type(exc).__name__)
+        raise HTTPException(502, "Operation interrupted. Check duplicate history before continuing.")
+
+
+@app.get("/api/duplicates/download/{token}")
+async def download_duplicates(token: str, _: str = Depends(require_api)):
+    import re
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", token):
+        raise HTTPException(404, "Invalid backup")
+    try:
+        path = runner.duplicates.backend().download(token)
+    except (ValueError, OSError, KeyError):
+        raise HTTPException(404, "Backup unavailable")
+    return FileResponse(path, filename=f"contacts-{token}.zip", media_type="application/zip",
+                        headers=_PRIVATE)
 
 
 @app.get("/runs", response_class=HTMLResponse)
@@ -511,6 +615,11 @@ def api_status(_: str = Depends(require_api)):
     return _status_payload()
 
 
+@app.get("/api/timezones")
+def api_timezones(_: str = Depends(require_api)):
+    return sorted(available_timezones())
+
+
 @app.get("/api/config")
 def api_get_config(_: str = Depends(require_api)):
     return store.public_view()
@@ -520,7 +629,18 @@ def api_get_config(_: str = Depends(require_api)):
 async def api_save_config(request: Request, _: str = Depends(require_api)):
     body = await request.json()
     allowed = {k: body[k] for k in ("interval_seconds", "sync_enabled", "base_url", "alerts", "counts",
-                                      "housekeeping") if k in body}
+                                      "housekeeping", "display_timezone") if k in body}
+    if "display_timezone" in allowed:
+        zone = allowed["display_timezone"]
+        if not isinstance(zone, str) or zone not in available_timezones():
+            raise HTTPException(400, "Choose an IANA time zone, e.g. Europe/Berlin")
+    if "alerts" in allowed:
+        settings = allowed["alerts"]
+        if not isinstance(settings, dict):
+            raise HTTPException(400, "Invalid notification settings")
+        hours = settings.get("reminder_hours", 6)
+        if type(hours) is not int or not 1 <= hours <= 8760:
+            raise HTTPException(400, "Reminder interval must be 1–8760 whole hours")
     cfg = store.save(allowed)
     return {"ok": True, "ready": _ready_to_sync(cfg)}
 
@@ -563,14 +683,41 @@ def _apply_secrets(target: dict[str, Any], incoming: dict[str, Any]) -> None:
         target[fld] = val
 
 
+def _clear_open(pid: str) -> bool:
+    return ((runner.busy_what == "clear" and runner.busy_pair == pid)
+            or clear_journal.blocked(db.path, pid))
+
+
+def _repair_open(pid: str) -> bool:
+    return ((runner.busy_what == "repair" and runner.busy_pair == pid)
+            or repair_journal.unfinished(db.path, pid))
+
+
 @app.post("/api/accounts")
 async def api_save_account(request: Request, _: str = Depends(require_api)):
     body = await request.json()
-    accounts = store.get()["accounts"]
+    cfg = store.get()
+    accounts = cfg["accounts"]
     acc_id = body.get("id") or secrets.token_hex(4)
-    acc = accounts.get(acc_id, {})
-    acc.setdefault("kind", body.get("kind", "caldav"))
+    old = accounts.get(acc_id, {})
+    acc = old.copy()
+    # Do not silently add a kind to legacy accounts during password rotation:
+    # Clear binds to the original serialized account identity.
+    if acc_id not in accounts:
+        acc["kind"] = "caldav"
     _apply_secrets(acc, {k: v for k, v in body.items() if k != "id"})
+    changed = {key for key in old.keys() | acc.keys() if old.get(key) != acc.get(key)}
+    runner.duplicates.check_config(account=acc_id, credentials_only=changed <= {"password", "client_secret"})
+    identity_fields = ("kind", "url", "username", "cal_url", "card_url", "client_id",
+                       "type", "collection", "token_file")
+    identity_changed = any(old.get(k) != acc.get(k) for k in identity_fields)
+    for pid, pair in cfg["pairs"].items():
+        if acc_id not in (pair.get("a"), pair.get("b")):
+            continue
+        if (identity_changed or old.get("name") != acc.get("name")) and _clear_open(pid):
+            raise HTTPException(409, "Finish Clear before changing this account")
+        if identity_changed and _repair_open(pid):
+            raise HTTPException(409, "Finish UID repair before changing this account")
     accounts[acc_id] = acc
     store.replace("accounts", accounts)
     return {"ok": True, "id": acc_id, "config": store.public_view()}
@@ -590,6 +737,11 @@ def api_del_account(acc_id: str, _: str = Depends(require_api)):
 
 
 # --- API: pairs -------------------------------------------------------------
+def _pair_binding(pair: dict[str, Any]) -> tuple:
+    return (pair["a"], pair["b"], pair.get("service", "calendar"),
+            [c[:3] for c in pair.get("collections", [])])
+
+
 @app.post("/api/pairs")
 async def api_save_pair(request: Request, _: str = Depends(require_api)):
     body = await request.json()
@@ -604,6 +756,9 @@ async def api_save_pair(request: Request, _: str = Depends(require_api)):
         raise HTTPException(400, "Invalid direction")
     pairs = cfg["pairs"]
     pid = body.get("id") or secrets.token_hex(4)
+    runner.duplicates.check_config(pid=pid, contacts=body.get("service") == "contacts")
+    if pid in pairs and _clear_open(pid):
+        raise HTTPException(409, "Finish Clear before changing this pair")
     default_conflict = body.get("conflict_resolution", "a wins")
     # Direction + conflict are per-mapping now. Materialise each collection as
     # [short, a, b, direction, conflict], falling back to the pair-level values
@@ -616,7 +771,7 @@ async def api_save_pair(request: Request, _: str = Depends(require_api)):
         c_dir = c[3] if len(c) >= 4 and c[3] in ("both", "a_to_b", "b_to_a") else direction
         c_conf = c[4] if len(c) >= 5 and c[4] in ("a wins", "b wins") else default_conflict
         collections.append([c[0], c[1], c[2], c_dir, c_conf])
-    pairs[pid] = {
+    updated = {
         "name": body.get("name") or pid,
         "service": body.get("service", "calendar"),
         "a": a, "b": b,
@@ -625,6 +780,12 @@ async def api_save_pair(request: Request, _: str = Depends(require_api)):
         "collections": collections,
         "labels": body.get("labels", pairs.get(pid, {}).get("labels", {})),
     }
+    if pid in pairs and _repair_open(pid):
+        if _pair_binding(updated) != _pair_binding(pairs[pid]):
+            raise HTTPException(409, "Finish UID repair before changing this pair's targets")
+        if collections != pairs[pid].get("collections", []):
+            repair_journal.migrate_mapping_ids(db.path, pid, pairs[pid])
+    pairs[pid] = updated
     store.replace("pairs", pairs)
     # Pre-register collection mappings so a later sync works without a manual
     # discover. Skip it when the caller is about to run its own discover
@@ -637,7 +798,12 @@ async def api_save_pair(request: Request, _: str = Depends(require_api)):
 
 
 @app.delete("/api/pairs/{pair_id}")
-def api_del_pair(pair_id: str, _: str = Depends(require_api)):
+async def api_del_pair(pair_id: str, _: str = Depends(require_api)):
+    runner.duplicates.check_config(pid=pair_id)
+    if _clear_open(pair_id):
+        raise HTTPException(409, "Finish Clear before removing this pair")
+    if _repair_open(pair_id):
+        raise HTTPException(409, "Finish UID repair before removing this pair")
     pairs = store.get()["pairs"]
     pairs.pop(pair_id, None)
     store.replace("pairs", pairs)
@@ -645,22 +811,49 @@ def api_del_pair(pair_id: str, _: str = Depends(require_api)):
 
 
 # --- API: clear one side (destructive) -------------------------------------
+@app.get("/api/clear/active/{pair}")
+def api_clear_active(pair: str, _: str = Depends(require_api)):
+    if pair not in store.get()["pairs"]:
+        raise HTTPException(400, "Unknown pair")
+    return clear_journal.active(db.path, pair)
+
+
 async def _do_clear(request: Request, execute: bool) -> dict[str, Any]:
     body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Invalid Clear request")
     pair, side = body.get("pair"), body.get("side")
-    months = int(body.get("months") or 0)
-    collection = body.get("collection") or None
-    if pair not in store.get()["pairs"]:
+    months = body.get("months", 0)
+    collection = body.get("collection")
+    token, names = body.get("token"), body.get("names", {})
+    confirmed = body.get("confirmed") is True
+    pairs = store.get()["pairs"]
+    if not isinstance(pair, str) or pair not in pairs:
         raise HTTPException(400, "Unknown pair")
     if side not in ("a", "b"):
         raise HTTPException(400, "Invalid side")
+    if type(months) is not int or not 0 <= months <= 24000:
+        raise HTTPException(400, "Invalid month window")
+    if months and pairs[pair].get("service", "calendar") != "calendar":
+        raise HTTPException(400, "Contacts cannot be cleared by date")
+    if collection is not None and not any(c and c[0] == collection for c in pairs[pair].get("collections", [])):
+        raise HTTPException(400, "Unknown collection")
+    if token is not None and (not isinstance(token, str) or not token.strip()):
+        raise HTTPException(400, "Invalid Clear token")
+    if execute and (not confirmed or not token):
+        raise HTTPException(400, "Complete and confirm a preview first")
+    if not isinstance(names, dict) or not all(isinstance(v, str) for v in names.values()):
+        raise HTTPException(400, "Invalid confirmation names")
     _require_idle()
     try:
-        return await runner.clear(pair, side, months, execute=execute, collection=collection)
+        return await runner.clear(pair, side, months, execute=execute, collection=collection,
+                                  token=token, confirmed=confirmed, names=names)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    except TimeoutError:
+        raise HTTPException(504, "Clear timed out. Check progress before resuming.")
     except Exception as exc:
-        raise HTTPException(502, f"Clear failed: {exc}")
+        raise HTTPException(502, f"Clear failed ({type(exc).__name__}). Check progress before resuming.")
 
 
 @app.post("/api/clear/preview")
@@ -674,6 +867,13 @@ async def api_clear(request: Request, _: str = Depends(require_api)):
 
 
 # --- API: fix over-long UIDs (rewrites items) ------------------------------
+@app.get("/api/repair-history/{pair}")
+def api_repair_history(pair: str, _: str = Depends(require_api)):
+    if pair not in store.get()["pairs"]:
+        raise HTTPException(400, "Unknown pair")
+    return repair_journal.history(db.path, pair)
+
+
 async def _do_fix(request: Request, execute: bool) -> dict[str, Any]:
     body = await request.json()
     pair, side = body.get("pair"), body.get("side")
@@ -685,7 +885,11 @@ async def _do_fix(request: Request, execute: bool) -> dict[str, Any]:
         raise HTTPException(400, "Invalid side")
     _require_idle()
     try:
-        return await runner.fix_uids(pair, side, collection, threshold, execute=execute)
+        continuation = body.get("continuation")
+        if continuation is not None and not isinstance(continuation, str):
+            raise ValueError("Invalid continuation")
+        return await runner.fix_uids(pair, side, collection, threshold, execute=execute,
+                                     continuation=continuation)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     except Exception as exc:
@@ -759,6 +963,8 @@ async def api_sync(request: Request, _: str = Depends(require_api)):
     if pair:
         if pair not in store.get()["pairs"]:
             raise HTTPException(400, "Unknown pair")
+        if collection and (hold := runner.write_hold(pair, collection)):
+            raise HTTPException(409, f"Resume the {hold} before syncing")
         _spawn(runner.run_sync(pair=pair, collection=collection, trigger="manual"))
     else:
         _spawn(runner.run_sync_all(trigger="manual"))
@@ -789,7 +995,7 @@ async def api_clear_activity(request: Request, _: str = Depends(require_api)):
 
 
 @app.post("/api/cancel")
-def api_cancel(_: str = Depends(require_api)):
+async def api_cancel(_: str = Depends(require_api)):
     return {"ok": True, "cancelled": runner.cancel()}
 
 

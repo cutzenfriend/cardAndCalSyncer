@@ -12,11 +12,17 @@ from typing import Any
 
 import alerts
 import clear as clear_mod
+import clear_journal
 import confgen
+import contact_guard
 import counts as counts_mod
 import diagnose as diag_mod
 import enrich
 import fixuids
+import incidents
+from mapping_safety import linked_mappings
+import sync_attempts
+import repair_journal
 import parser
 from db import Database
 from store import ConfigStore, vpair_name
@@ -142,23 +148,6 @@ def _now() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-_REDACT = [
-    re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]+"),
-    re.compile(r"(?i)(authorization\s*:\s*)\S+"),
-    re.compile(r'(?i)("?(?:access_token|refresh_token|client_secret|client_id|password)"?\s*[:=]\s*)"?[^"&,\s]+'),
-    re.compile(r"(?i)([?&](?:access_token|refresh_token|code|client_secret|client_id)=)[^&\s]+"),
-]
-
-
-def _redact(line: str) -> str:
-    """Strip secrets (bearer tokens, OAuth fields) before logging/showing."""
-    line = _REDACT[0].sub("Bearer «redacted»", line)
-    line = _REDACT[1].sub(r"\1«redacted»", line)
-    line = _REDACT[2].sub(r"\1«redacted»", line)
-    line = _REDACT[3].sub(r"\1«redacted»", line)
-    return line
-
-
 _HTTP_REASON = re.compile(r"^\s*(\d{3})\b,?\s*(?:message=['\"]([^'\"]*)['\"])?")
 
 
@@ -195,12 +184,19 @@ def _first_failure_block(lines: list[str]) -> tuple[str, str]:
 
 class Runner:
     def __init__(self, db: Database, store: ConfigStore):
+        clear_journal.init(db.path)
+        incidents.init(db.path)
+        repair_journal.init(db.path)
+        db.close_interrupted_runs(_now())
         self.db = db
         self.store = store
+        from dup_api import Maintenance
         self._lock = asyncio.Lock()
+        self.duplicates = Maintenance(self)
         self.busy = False
         self.busy_since: float | None = None
         self.busy_what: str | None = None
+        self.busy_pair: str | None = None
         self._op_task: asyncio.Task | None = None
 
     def _run_log(self, lines: list[str]) -> str:
@@ -232,11 +228,11 @@ class Runner:
         Returns a note for the run log, so the reason for a long pause is
         visible where someone looking at a failed run will actually find it.
         """
-        if status == "success" or not rejected:
+        if status in ("success", "success_retry") or not rejected:
             # Any run that gets through means the credentials work again. A
             # failure for some other reason is not evidence either way, so the
             # block is only lifted on an actual success.
-            if status == "success" and self.db.clear_auth_block(vpair):
+            if status in ("success", "success_retry") and self.db.clear_auth_block(vpair):
                 log.info("%s: credentials accepted again — resuming the schedule", vpair)
             return ""
         delay = None
@@ -279,7 +275,7 @@ class Runner:
         hk = housekeeping(self.store.get())
         rotate_log(ROLLING_LOG, hk["log_max_mb"], hk["log_keep"])
         with open(ROLLING_LOG, "a", encoding="utf-8") as rl:
-            rl.write(f"\n===== run #{run_id} :: {' '.join(cmd[3:])} :: {_now()} =====\n")
+            rl.write(f"\n===== run #{run_id} :: {sync_attempts.sanitize(' '.join(cmd[3:]), secret_env)} :: {_now()} =====\n")
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdin=asyncio.subprocess.DEVNULL,
@@ -290,9 +286,9 @@ class Runner:
 
             def _emit(raw: bytes) -> None:
                 text = raw.decode("utf-8", "replace").rstrip("\r\n")
-                if len(text) > LINE_CAP:           # e.g. an inline base64 PHOTO/ATTACH
-                    text = text[:LINE_CAP] + " …[truncated]"
-                line = _redact(text)
+                line = sync_attempts.sanitize(text, secret_env)
+                if len(line) > LINE_CAP:
+                    line = line[:LINE_CAP] + " …[truncated]"
                 lines.append(line)
                 rl.write(f"{_now()} {line}\n")
 
@@ -385,7 +381,7 @@ class Runner:
     def cancel(self) -> bool:
         """Cancel the currently-running operation (frees the lock)."""
         t = self._op_task
-        if t is not None and not t.done():
+        if t is not None and not t.done() and not t.cancelling():
             t.cancel()
             return True
         return False
@@ -408,7 +404,6 @@ class Runner:
         async with self._lock:
             self.busy = True
             self.busy_since = time.time()
-            self._op_task = asyncio.current_task()
             try:
                 if collection is not None:
                     return await self._run_sync_inner(pair, collection, trigger)
@@ -424,6 +419,8 @@ class Runner:
                 errors: list[str] = []
                 warnings: list[str] = []
                 failed = False
+                retried = False
+                cancelled = False
                 skipped = 0
                 last_id = None
                 for short in shorts:
@@ -434,12 +431,15 @@ class Runner:
                     errors += r.get("errors", [])
                     warnings += r.get("warnings", [])
                     failed = failed or r.get("status") == "failed"
+                    retried |= r.get("status") == "success_retry"
+                    cancelled |= r.get("status") == "cancelled"
                     skipped += r.get("status") == "skipped"
                 # Nothing ran: every mapping is being held back. Saying "success"
                 # here would report a sync that never happened.
                 status = ("failed" if failed
+                          else "cancelled" if cancelled
                           else "skipped" if skipped == len(shorts)
-                          else "success")
+                          else "success_retry" if retried else "success")
                 return {"run_id": last_id, "status": status,
                         "rc": -1 if failed else 0, "counts": agg,
                         "errors": errors, "warnings": warnings}
@@ -448,9 +448,34 @@ class Runner:
                 self.busy_since = None
                 self._op_task = None
 
+    def _journal_hold(self, pair, collection):
+        if clear_journal.blocked(self.db.path, pair, collection):
+            return "unfinished Clear"
+        if repair_journal.unfinished(self.db.path, pair, collection):
+            return "unfinished UID repair"
+        return None
+
+    def linked_hold(self, pair: str | None, collection: str | None) -> str | None:
+        """Exclude the selection itself: its journal authorizes legal resumes."""
+        for pid, mapping in linked_mappings(self.store.get(), pair, collection):
+            if hold := self._journal_hold(pid, mapping[0]):
+                return hold
+        return None
+
+    def write_hold(self, pair: str | None, collection: str | None) -> str | None:
+        if self.duplicates.blocked(pair, collection):
+            return "contact duplicate operation"
+        return self._journal_hold(pair, collection) or self.linked_hold(pair, collection)
+
     async def _run_sync_inner(self, pair: str | None, collection: str | None,
                               trigger: str) -> dict[str, Any]:
         vpair = vpair_name(pair, collection)
+        if hold := self.write_hold(pair, collection):
+            reason = f"{vpair}: {hold}; resume it before syncing"
+            log.warning(reason)
+            return {"run_id": None, "status": "skipped", "rc": 0,
+                    "counts": {"create": 0, "update": 0, "delete": 0},
+                    "errors": [], "warnings": [reason]}
         # A mapping whose credentials were rejected is held back on the schedule
         # only. Anything a person starts goes through, because that is how they
         # test a password they have just corrected.
@@ -465,27 +490,41 @@ class Runner:
                         "errors": [], "warnings": []}
 
         cfg = self.store.get()
-        prev = self.db.last_run("sync")
-        prev_status = prev["status"] if prev else None
 
         run_id = self.db.start_run("sync", pair, trigger, _now(), collection=collection)
         log.info("sync run #%s started (pair=%s, collection=%s, trigger=%s)",
                  run_id, pair, collection, trigger)
         try:
-            return await self._do_sync(run_id, cfg, prev_status, pair, collection)
+            # Stop targets this mapping, never the scheduler or batch owner.
+            self._op_task = asyncio.create_task(
+                self._do_sync(run_id, cfg, pair, collection))
+            return await self._op_task
+        except asyncio.CancelledError:
+            # Optional title enrichment runs after the result was committed.
+            # A late Stop must not overwrite that result or send another alert.
+            row = self.db.get_run(run_id)
+            if row and row["status"] == "running":
+                self.db.finish_run(run_id, status="cancelled", finished_at=_now(), rc=-1,
+                                   n_create=0, n_update=0, n_delete=0, n_errors=0,
+                                   log="Sync cancelled before completion.")
+            if asyncio.current_task().cancelling():
+                raise  # shutdown: do not advance to the next mapping
+            row = self.db.get_run(run_id)
+            return {"run_id": run_id, "status": row["status"], "rc": row["rc"],
+                    "counts": {k: row["n_" + k] for k in ("create", "update", "delete")},
+                    "errors": [], "warnings": []}
         except Exception as exc:
-            log.exception("sync run #%s aborted", run_id)
+            reason = f"Internal sync error: {type(exc).__name__}"
+            log.error("sync run #%s aborted: %s", run_id, reason)
             self.db.finish_run(
                 run_id, status="failed", finished_at=_now(), rc=-1,
-                n_create=0, n_update=0, n_delete=0, n_errors=1,
-                log=f"CaCs internal error: {exc}")
-            self._maybe_alert(cfg, "failed", prev_status, run_id,
-                              parser.ParsedRun(errors=[str(exc)]), -1)
+                n_create=0, n_update=0, n_delete=0, n_errors=1, log=reason)
+            self._record_outcome(cfg, pair, collection, run_id, "failed", reason)
             return {"run_id": run_id, "status": "failed", "rc": -1,
                     "counts": {"create": 0, "update": 0, "delete": 0},
-                    "errors": [str(exc)], "warnings": []}
+                    "errors": [reason], "warnings": []}
 
-    async def _do_sync(self, run_id: int, cfg: dict[str, Any], prev_status: str | None,
+    async def _do_sync(self, run_id: int, cfg: dict[str, Any],
                        pair: str | None, collection: str | None = None) -> dict[str, Any]:
         # Each mapping syncs as its own vdirsyncer pair so read_only matches this
         # mapping's direction (per-mapping bisync/one-way).
@@ -493,7 +532,9 @@ class Runner:
         conf, secret_env = confgen.generate(cfg, only_pair=pair, only_collection=collection)
         self._write_conf(CONFIG_FILE, conf)
 
-        cmd = ["vdirsyncer", "-v", "INFO", "-c", CONFIG_FILE, "sync", vpair]
+        guard = contact_guard.command(cfg, pair, collection, self.db, secret_env,
+                                      confgen.STATUS_PATH)
+        cmd = (guard or ["vdirsyncer"]) + ["-v", "INFO", "-c", CONFIG_FILE, "sync", vpair]
         rc, lines = await self._exec(cmd, secret_env, run_id)
 
         # First sync of this mapping (no cache) or after a direction change:
@@ -516,7 +557,7 @@ class Runner:
         # mapping's status and retry once — with no status the sync is create-only
         # (it re-mirrors from the other side and can't delete anything), so this
         # is safe and is exactly the clear-then-sync workflow.
-        if rc != 0 and any("was completely emptied" in l for l in lines):
+        if not guard and rc != 0 and any("was completely emptied" in l for l in lines):
             removed = clear_mod._reset_sync_status(pair, collection)
             log.info("sync run #%s: a side was emptied — reset status (%s file(s)) "
                      "and retrying as a fresh first sync", run_id, len(removed))
@@ -524,19 +565,29 @@ class Runner:
 
         parsed = parser.parse_sync_output(lines)
 
-        # vdirsyncer hides the cause behind "Unknown error … use -vdebug" (the
-        # traceback is only logged at DEBUG). Retry once at DEBUG (secrets
-        # redacted) to capture it — but only for GENUINE failures. A non-zero exit
-        # caused purely by skipped items (per-item 412/404) needs no traceback.
-        # …except when the credentials were rejected: the cause is already in
-        # hand, and the retry would be one more failed sign-in against a server
-        # that is rejecting us.
         rejected = auth_failure(lines)
-        if not rejected and (parsed.errors or (rc != 0 and not parsed.skipped)):
+        retried = not guard and sync_attempts.should_retry(rc, parsed, rejected)
+        final = parsed
+        if retried:
             dbg = ["vdirsyncer", "-v", "DEBUG", "-c", CONFIG_FILE, "sync", vpair]
-            _, dlines = await self._exec(dbg, secret_env, run_id)
-            lines = lines + ["", "----- DEBUG retry (redacted) -----"] + dlines
+            first_rc = rc
+            rc, dlines = await self._exec(dbg, secret_env, run_id)
+            final = parser.parse_sync_output(dlines)
             rejected = auth_failure(dlines)
+            parsed = sync_attempts.merge(parsed, final)
+            # Keep both attempts visible even if verbose DEBUG output hits the cap.
+            # Reserve space for both headers and the two truncation notices.
+            half = (housekeeping(cfg)["run_log_kb"] - 1) // 2
+            lines = [f"----- INFO rc={first_rc} -----", join_log(lines, half),
+                     f"----- DEBUG rc={rc} -----", join_log(dlines, half)]
+
+        # Only the last attempt determines success. Earlier skips cannot explain
+        # a later non-zero exit; a rejected login is never just an item skip.
+        skip_only = rc == 1 and final.skipped
+        failed = bool(rejected or final.errors or (rc != 0 and not skip_only))
+        if failed and not parsed.errors:
+            parsed.errors.append(rejected or f"vdirsyncer exited with code {rc}")
+        status = "failed" if failed else "success_retry" if retried else "success"
 
         enrich_items: list[dict[str, Any]] = []
         for act in parsed.activities:
@@ -577,16 +628,6 @@ class Runner:
 
         counts = parsed.counts
         n_errors = len(parsed.errors)
-        # Items the server rejected (already present / refused) are skips, not
-        # failures: a run is successful unless there were real errors. A non-zero
-        # exit explained entirely by skips still counts as success.
-        if n_errors:
-            status = "failed"
-        elif rc != 0 and not parsed.skipped:
-            status = "failed"
-        else:
-            status = "success"
-
         block_note = self._note_auth(vpair, pair, collection, status, rejected)
 
         skip_note = ""
@@ -605,7 +646,23 @@ class Runner:
         )
         self.prune()
 
-        self._maybe_alert(cfg, status, prev_status, run_id, parsed, rc)
+        held = guard and any(w.startswith(("New contact UID loop", "Contact UID guard held"))
+                             for w in parsed.warnings)
+        if held:
+            log.warning("sync run #%s: contact UID guard active, review held cards", run_id)
+            al = cfg.get("alerts", {})
+            if (al.get("apprise_urls") and al.get("on_failure", True)
+                    and any(w.startswith("New contact UID loop") for w in parsed.warnings)):
+                try:
+                    alerts.notify(al["apprise_urls"], "⚠ CaCs: contact UID change",
+                                  f"Run #{run_id}: possible duplicate loop. Affected cards are held "
+                                  "on this mapping. Review before resetting sync state.", kind="warning")
+                except Exception:
+                    log.warning("sync run #%s: contact hold alert could not be sent", run_id)
+        if failed or (not held and not parsed.skipped):
+            reason = rejected or (parsed.errors[0] if parsed.errors else None)
+            self._record_outcome(cfg, pair, collection, run_id, status, reason)
+
 
         # best-effort: fetch human titles/dates for changed items (never fatal)
         if enrich_items:
@@ -680,9 +737,13 @@ class Runner:
                 cfg = self.store.get()
                 if pair not in cfg["pairs"]:
                     return {"status": "failed", "reason": "unknown pair", "detail": ""}
+                if hold := self.write_hold(pair, collection):
+                    return {"status": "failed", "reason": hold, "detail": ""}
+                svc = cfg["pairs"][pair].get("service", "calendar")
+                if svc == "contacts" and (hold := diag_mod.probe_hold(cfg, pair, collection)):
+                    return {"status": "failed", "reason": hold, "detail": ""}
                 run_id = self.db.start_run("diagnose", pair, "manual", _now(),
                                            collection=collection)
-                svc = cfg["pairs"][pair].get("service", "calendar")
 
                 # Contacts: probe what the (Google) target's CardDAV will accept,
                 # by trying a few create variations (the real question, since
@@ -692,10 +753,13 @@ class Runner:
                         diag_mod.probe_target(self.store, pair, collection), timeout=150)
                     summ = "; ".join(f"{r['label']}: {'OK' if r['ok'] else 'rejected'}"
                                      for r in res.get("results", []))
-                    self.db.finish_run(run_id, status="success", finished_at=_now(), rc=0,
-                                       n_create=0, n_update=0, n_delete=0, n_errors=0,
-                                       log=res.get("error") or summ or "probe done")
+                    error = res.get("error")
+                    self.db.finish_run(run_id, status="failed" if error else "success", finished_at=_now(),
+                                       rc=-1 if error else 0, n_create=0, n_update=0, n_delete=0,
+                                       n_errors=int(bool(error)), log=error or summ or "probe done")
                     self.prune()
+                    if error:
+                        res.update(status="failed", reason=error, detail="")
                     return {"mode": "probe", "run_id": run_id, **res}
 
                 # Calendars (and anything else): capture the first failing item's
@@ -722,19 +786,12 @@ class Runner:
                 self.busy_since = None
                 self._op_task = None
 
-    def _maybe_alert(self, cfg: dict[str, Any], status: str, prev_status: str | None,
-                     run_id: int, parsed: parser.ParsedRun, rc: int) -> None:
-        al = cfg.get("alerts", {})
-        urls = al.get("apprise_urls", [])
-        if not urls:
-            return
-        if status == "failed" and al.get("on_failure", True):
-            body = (f"CaCs run #{run_id} failed (rc={rc}).\n\n"
-                    + "\n".join(parsed.errors[:10]) or "See logs.")
-            alerts.notify(urls, "❌ CaCs: sync failed", body, kind="failure")
-        elif status == "success" and prev_status == "failed" and al.get("on_recovery", True):
-            alerts.notify(urls, "✅ CaCs: sync recovered",
-                          f"Run #{run_id} succeeded.", kind="success")
+    def _record_outcome(self, cfg, pair, collection, run_id, status, reason):
+        # Notification failures must not rewrite a committed sync result.
+        try:
+            incidents.record(self.db.path, cfg, pair, collection, run_id, status, reason)
+        except Exception as exc:
+            log.error("Could not record alert for run #%s (%s)", run_id, type(exc).__name__)
 
     def _maybe_count_alert(self, cfg: dict[str, Any], res: dict[str, Any],
                            run_id: int) -> None:
@@ -761,38 +818,57 @@ class Runner:
 
     # --- clear (destructive) -----------------------------------------------
     async def clear(self, pair: str, side: str, months: int, execute: bool,
-                    collection: str | None = None) -> dict[str, Any]:
+                    collection: str | None = None, *, token: str | None = None,
+                    confirmed: bool = False, names: dict | None = None) -> dict[str, Any]:
         async with self._lock:
             self.busy = True
             self.busy_since = time.time()
             self._op_task = asyncio.current_task()
             run_id = None
+            self.busy_what = "clear"
+            self.busy_pair = pair
             try:
+                if self.duplicates.blocked(pair, collection):
+                    raise ValueError("Finish duplicate maintenance first")
                 if execute:
-                    run_id = self.db.start_run("clear", pair, "manual", _now())
+                    if hold := self.linked_hold(pair, collection):
+                        raise ValueError(f"Resolve linked {hold} before clearing")
+                    if repair_journal.unfinished(self.db.path, pair, collection):
+                        raise ValueError("Resolve the unfinished UID repair before clearing")
+                    if not token or confirmed is not True:
+                        raise ValueError("A completed preview and confirmation are required")
+                    run_id = self.db.start_run("clear", pair, "manual", _now(), collection=collection)
                 res = await asyncio.wait_for(
-                    clear_mod.run_clear(self.store, pair, side, months, execute, collection),
-                    timeout=900)
+                    clear_mod.run_clear(self.store, pair, side, months, execute, collection,
+                                        db_path=self.db.path, token=token,
+                                        confirmed=confirmed, names=names), timeout=900)
                 if run_id is not None:
+                    pending = res["stage"] != "done" or any(r["blocked"] for r in res["rows"])
+                    status = "incomplete" if pending else "failed" if res["errors"] else "success"
+                    fields = ("collection", "selected", "deleted", "outside", "protected", "invalid",
+                              "unreadable", "changed", "failed", "pending", "reset", "blocked")
+                    report = [" · ".join(f"{k}: {r[k]}" for k in fields if k in r) for r in res["rows"]]
                     self.db.finish_run(
-                        run_id, status="failed" if res["errors"] else "success",
-                        finished_at=_now(), rc=0, n_create=0, n_update=0,
-                        n_delete=res["deleted"], n_errors=len(res["errors"]),
-                        log=(f"Cleared {res['deleted']} item(s) from {res['account']} "
-                             f"(side {side}, calendar: {res['collection']}).\n"
-                             + "\n".join(res["errors"])))
+                        run_id, status=status, finished_at=_now(), rc=0 if status == "success" else -1,
+                        n_create=0, n_update=0, n_delete=res["deleted_now"], n_errors=len(res["errors"]),
+                        log=self._run_log([f"Clear on side {side}: {res['deleted']} of {res['count']} "
+                                           f"deleted across all blocks ({status}).", *report, *res["errors"]]))
                     res["run_id"] = run_id
                 return res
-            except Exception as exc:
+            except (asyncio.CancelledError, Exception) as exc:
+                cancelled = isinstance(exc, asyncio.CancelledError)
                 if run_id is not None:
-                    self.db.finish_run(run_id, status="failed", finished_at=_now(), rc=-1,
-                                       n_create=0, n_update=0, n_delete=0, n_errors=1,
-                                       log=f"Clear failed: {exc}")
+                    status = "cancelled" if cancelled else "incomplete" if isinstance(exc, TimeoutError) else "failed"
+                    self.db.finish_run(run_id, status=status, finished_at=_now(), rc=-1,
+                                       n_create=0, n_update=0, n_delete=0, n_errors=int(not cancelled),
+                                       log=f"Clear interrupted ({type(exc).__name__}). Check Clear progress before resuming.")
                 raise
             finally:
                 self.busy = False
                 self.busy_since = None
                 self._op_task = None
+                self.busy_what = None
+                self.busy_pair = None
 
     # --- resolve activity titles (read-only backfill) ----------------------
     async def resolve_names(self, pair: str | None = None,
@@ -822,29 +898,49 @@ class Runner:
 
     # --- fix long UIDs (rewrites items) ------------------------------------
     async def fix_uids(self, pair: str, side: str, collection: str | None,
-                       threshold: int, execute: bool) -> dict[str, Any]:
+                       threshold: int, execute: bool, continuation: str | None = None) -> dict[str, Any]:
         async with self._lock:
             self.busy = True
             self.busy_since = time.time()
             self._op_task = asyncio.current_task()
             run_id = None
+            self.busy_what = "repair"
+            self.busy_pair = pair
             try:
+                if self.duplicates.blocked(pair, collection):
+                    raise ValueError("Finish duplicate maintenance first")
                 if execute:
+                    if hold := self.linked_hold(pair, collection):
+                        raise ValueError(f"Resolve linked {hold} before repairing UIDs")
+                    if clear_journal.blocked(self.db.path, pair, collection):
+                        raise ValueError("Resume Clear before repairing UIDs")
                     run_id = self.db.start_run("repair", pair, "manual", _now(),
                                                collection=collection)
                 res = await asyncio.wait_for(
-                    fixuids.run_fix(self.store, pair, side, collection, threshold, execute),
+                    fixuids.run_fix(self.store, pair, side, collection, threshold, execute,
+                                    db_path=self.db.path, continuation=continuation),
                     timeout=900)
                 if run_id is not None:
+                    status = ("failed" if res["errors"] or res["conflicts"] else
+                              "incomplete" if res["pending"] or not res["complete"] else "success")
                     self.db.finish_run(
-                        run_id, status="failed" if res["errors"] else "success",
-                        finished_at=_now(), rc=0, n_create=0, n_update=res["fixed"],
+                        run_id, status=status,
+                        finished_at=_now(), rc=-1 if status == "failed" else 0,
+                        n_create=0, n_update=res["fixed_now"],
                         n_delete=0, n_errors=len(res["errors"]),
-                        log=(f"Rewrote {res['fixed']} over-long UID(s) on "
+                        log=(f"Rewrote {res['fixed_now']} over-long UID(s) on "
                              f"{res['account']} (>{res['threshold']} chars).\n"
+                             f"Checked: {res['processed']}; pending: {res['pending']}; "
+                             f"conflicts: {res['conflicts']}. Status: {status}.\n"
                              + "\n".join(res["errors"])))
                     res["run_id"] = run_id
                 return res
+            except asyncio.CancelledError:
+                if run_id is not None:
+                    self.db.finish_run(run_id, status="cancelled", finished_at=_now(), rc=-1,
+                                       n_create=0, n_update=0, n_delete=0, n_errors=0,
+                                       log="UID repair stopped. Check repair history before resuming.")
+                raise
             except Exception as exc:
                 if run_id is not None:
                     self.db.finish_run(run_id, status="failed", finished_at=_now(), rc=-1,
@@ -855,6 +951,8 @@ class Runner:
                 self.busy = False
                 self.busy_since = None
                 self._op_task = None
+                self.busy_what = None
+                self.busy_pair = None
 
     # --- discover ----------------------------------------------------------
     async def discover(self, pair: str, list_all: bool = True) -> dict[str, Any]:
@@ -863,6 +961,8 @@ class Runner:
             self.busy_since = time.time()
             self._op_task = asyncio.current_task()
             try:
+                if self.duplicates.blocked(pair):
+                    return {"status": "failed", "error": "Finish duplicate maintenance first"}
                 return await self._discover_inner(pair, list_all)
             finally:
                 self.busy = False

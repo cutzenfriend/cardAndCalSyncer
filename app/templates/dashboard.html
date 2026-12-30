@@ -16,14 +16,29 @@
 {% endif %}
 
 <div id="authblocks"></div>
+<div id="dupblocks" class="note warn" role="status" hidden>
+  <b>Contact sync on hold:</b> <span id="duplist"></span>
+  Check <a href="/duplicates">Duplicates</a> for ongoing or interrupted work.
+</div>
+<div id="clearblocks" class="note warn" role="status" hidden>
+  <b>Sync paused for unfinished Clear operations.</b>
+  <span id="clearlist"></span>
+  Resume Clear under <a href="/config">Configuration</a> to finish each mapping.
+</div>
 
 <section class="status">
   <div class="gl">
     {% if status.last_run %}
       {% if status.last_run.status == 'success' %}
         <div class="state ok">Last run succeeded</div>
+      {% elif status.last_run.status == 'success_retry' %}
+        <div class="state ok">Last run succeeded after retry</div>
       {% elif status.last_run.status == 'failed' %}
         <div class="state bad">Last run failed</div>
+      {% elif status.last_run.status == 'cancelled' %}
+        <div class="state">Last run cancelled</div>
+      {% elif status.last_run.status == 'incomplete' %}
+        <div class="state">Last run interrupted</div>
       {% else %}
         <div class="state">Running</div>
       {% endif %}
@@ -80,7 +95,7 @@
         <td class="tight" data-label="Run">#{{ r.id }}</td>
         <td class="tight ts" data-label="Started">{{ r.started_at }}</td>
         <td data-label="Trigger">{{ r.trigger }}</td>
-        <td data-label="Result"><span class="pill {{ r.status }}">{{ r.status }}</span></td>
+        <td data-label="Result"><span class="pill {{ r.status }}">{{ 'success after retry' if r.status == 'success_retry' else r.status }}</span></td>
         <td class="num tight" data-label="Created / updated / deleted">{{ r.n_create }} / {{ r.n_update }} / {{ r.n_delete }}</td>
         <td class="num" data-label="Errors">{{ r.n_errors }}</td>
       </tr>
@@ -215,6 +230,10 @@
     const s=await api('/api/status'); const b=document.getElementById('toggleBtn');
     b.textContent = s.sync_enabled ? 'Pause' : 'Resume'; b.dataset.on=s.sync_enabled?'1':'0';
     renderBlocks(s.auth_blocks);
+    document.getElementById('dupblocks').hidden=!(s.duplicate_blocks||[]).length;
+    document.getElementById('duplist').textContent=(s.duplicate_blocks||[]).join(', ');
+    document.getElementById('clearblocks').hidden=!(s.clear_blocks||[]).length;
+    document.getElementById('clearlist').textContent=(s.clear_blocks||[]).join(', ');
   }
   async function toggleSync(){
     const b=document.getElementById('toggleBtn'); const on=b.dataset.on==='1';

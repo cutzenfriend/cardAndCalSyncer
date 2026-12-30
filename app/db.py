@@ -96,6 +96,13 @@ class Database:
                 cur.close()
 
     # --- Runs --------------------------------------------------------------
+    def close_interrupted_runs(self, now: str) -> None:
+        """Single runner startup: never resume remote writes implicitly."""
+        with self._cursor() as cur:
+            cur.execute("UPDATE runs SET status='incomplete', finished_at=?, rc=-1, "
+                        "log=log || ? WHERE status='running' AND kind IN ('repair','sync','clear')",
+                        (now, "Interrupted before completion. Check remote state before retrying."))
+
     def start_run(self, kind: str, pair: str | None, trigger: str, started_at: str,
                   collection: str | None = None) -> int:
         with self._cursor() as cur:
@@ -166,6 +173,16 @@ class Database:
         with self._cursor() as cur:
             cur.execute("SELECT * FROM runs WHERE id=?", (run_id,))
             return cur.fetchone()
+
+    def contact_creations(self, pair, collection):
+        """Recent, titled uploads from this mapping only; no new DB schema."""
+        with self._cursor() as cur:
+            return cur.execute(
+                "SELECT a.dst_kind, a.ident, a.title FROM activities a JOIN runs r ON r.id=a.run_id "
+                "WHERE r.kind='sync' AND r.pair=? AND r.collection=? AND r.status='success' "
+                "AND a.action='create' AND a.title IS NOT NULL AND a.title!='' "
+                "AND julianday(r.started_at) >= julianday('now','-1 day') "
+                "ORDER BY a.id DESC LIMIT 1000", (pair, collection)).fetchall()
 
     def run_activities(self, run_id: int) -> list[sqlite3.Row]:
         with self._cursor() as cur:
