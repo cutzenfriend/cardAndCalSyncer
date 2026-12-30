@@ -5,7 +5,37 @@ on:
 permissions:
   contents: read
 jobs:
+  publish-tested-image:
+    if: github.event.before == '5a720916ceb90544092f63ace52a7c8f481e2bda' && github.repository == 'cutzenfriend/cardAndCalSyncer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    env:
+      IMAGE: cutzenfriend/cardandcalsyncer:contact-hotfix-5a720916ceb9
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '52740781465'
+          name: cacs-contact-hotfix-linux-amd64
+      - name: Verify the reviewed archive and image ID
+        run: |
+          set -euo pipefail
+          echo 'e0dd2f0a71aa129f33a68e6927bfc34143afbcc8cfbc53b753c3f0fbc0b876a0  cacs.tar.gz' | sha256sum -c -
+          docker load -i cacs.tar.gz
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE")" = sha256:587bc3fefa30eafe065ca7023e192e7b8a6032cbc6694f1c2e04c1042ff6d890
+      - name: Publish only the verified tag
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          trap 'docker logout' EXIT
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login -u cutzenfriend --password-stdin
+          unset DOCKERHUB_TOKEN
+          docker push "$IMAGE"
   image:
+    if: github.event.before != '5a720916ceb90544092f63ace52a7c8f481e2bda'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
