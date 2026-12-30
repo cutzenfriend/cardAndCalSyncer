@@ -58,7 +58,7 @@ class Repairs(unittest.IsolatedAsyncioTestCase):
             "pairs": {"p": {"a": "A", "b": "B", "collections": [[k,k,k] for k in self.cals]}},
             "accounts": {"A": {}, "B": {}}}
         self.enterContext(patch("enrich._collection_deltas", return_value={
-            k: ({"url": k}, {"url": k}) for k in self.cals}))
+            k: ({"url": k, "collection": k}, {"url": k, "collection": k}) for k in self.cals}))
 
         async def open_storage(config, create, *, connector):
             self.assertFalse(create)
@@ -333,6 +333,34 @@ class Repairs(unittest.IsolatedAsyncioTestCase):
         self.cal.fail = None
         self.assertTrue((await self.fix(token))['complete'])
         self.assertEqual(len(self.cal.uploads), 1)
+
+    async def test_stale_discovery_blocks_entire_repair_before_upload(self):
+        self.store.get()['pairs']['p']['collections'][1][1] = 'new'
+        with self.assertRaisesRegex(ValueError, 'reload collections'):
+            await self.fix(collection=None)
+        self.assertFalse(self.cal.uploads or self.cal.deletes)
+
+    async def test_linked_repair_blocks_other_mapping_until_resume(self):
+        from db import Database
+        from runner import Runner
+        cfg = self.store.get()
+        cfg['pairs']['p']['collections'].append(['alias','one','other'])
+        cfg['pairs']['copy'] = dict(a='A', b='B', collections=[['backup','one','backup']])
+        runner = Runner(Database(str(self.db)), self.store)
+        self.addCleanup(runner.db._conn.close)
+        self.cal.fail = 'delete'
+        token = (await self.fix())['continuation']
+        self.assertEqual(runner.write_hold('copy', 'backup'), 'unfinished UID repair')
+        self.assertEqual(runner.write_hold('p', 'alias'), 'unfinished UID repair')
+        self.assertIsNone(runner.linked_hold('p', 'one'))
+        with self.assertRaisesRegex(ValueError, 'repair'):
+            await runner.clear('copy','a',0,True,token='other',confirmed=True)
+        with self.assertRaisesRegex(ValueError, 'repair'):
+            await runner.fix_uids('copy','a','backup',50,True)
+        self.cal.fail = None
+        done = await runner.fix_uids('p','a','one',50,True,token)
+        self.assertTrue(done['complete'])
+        self.assertIsNone(runner.write_hold('copy', 'backup'))
 
     async def test_unresolved_mapping_can_be_loaded(self):
         with patch("enrich._collection_deltas", return_value={"two": ({}, {})}):

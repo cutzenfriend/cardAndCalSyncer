@@ -45,7 +45,8 @@ class Clear(unittest.IsolatedAsyncioTestCase):
         self.store = SimpleNamespace(get=lambda: self.cfg)
         self.x = Storage()
         self.y = Storage()
-        self.deltas = {k: ({'url': k}, {'url': k}) for k in ('x','y')}
+        self.deltas = {k: ({'url': k, 'collection': a}, {'url': k, 'collection': b})
+                       for k, a, b in [('x','1','2'), ('y','3','4')]}
 
         async def open_storage(conf, **kwargs):
             return {'x': self.x, 'y': self.y}[conf['url']]
@@ -56,6 +57,38 @@ class Clear(unittest.IsolatedAsyncioTestCase):
             mock = patch(target, value)
             mock.start()
             self.addCleanup(mock.stop)
+
+    async def test_stale_discovery_cannot_authorize_clear(self):
+        self.pair['service'] = 'contacts'
+        self.deltas['x'][0]['collection'] = 'old'
+        with self.assertRaisesRegex(ValueError, 'reload collections'):
+            await self.call()
+        self.assertFalse(self.x.calls)
+
+    async def test_linked_clear_blocks_backup_until_owner_resumes(self):
+        from db import Database
+        from runner import Runner
+        self.pair['service'] = 'contacts'
+        self.cfg['accounts']['R'] = {}
+        self.cfg['pairs']['copy'] = dict(a='R', b='A', service='contacts', direction='b_to_a',
+                                         collections=[['mirror','r','1'], ['other','r2','9']])
+        runner = Runner(Database(str(self.db)), self.store)
+        self.addCleanup(runner.db._conn.close)
+        token = (await self.call())['token']
+        with patch.object(self.x, 'delete', side_effect=TimeoutError):
+            self.assertEqual((await self.execute(token))['stage'], 'deleting')
+        self.assertEqual(runner.write_hold('copy', 'mirror'), 'unfinished Clear')
+        self.assertIsNone(runner.write_hold('copy', 'other'))
+        self.assertIsNone(runner.linked_hold('p', 'x'))
+        self.assertEqual((await runner.run_sync('copy','mirror'))['status'], 'skipped')
+        self.assertEqual((await runner.diagnose('copy','mirror'))['status'], 'failed')
+        with self.assertRaisesRegex(ValueError, 'Clear'):
+            await runner.fix_uids('copy','b',None,50,True)
+        with self.assertRaisesRegex(ValueError, 'Clear'):
+            await runner.clear('copy','b',0,True,'mirror',token='other',confirmed=True)
+        done = await runner.clear('p','a',0,True,token=token,confirmed=True,names={'x':'Work'})
+        self.assertEqual(done['stage'], 'done')
+        self.assertIsNone(runner.write_hold('copy', 'mirror'))
 
     def test_reset_requires_verified_removal(self):
         with patch('os.remove', lambda path: None), self.assertRaises(OSError):

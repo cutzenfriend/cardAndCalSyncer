@@ -1,0 +1,61 @@
+name: Test and archive image
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run UI tests with Node (not installed in the production image)
+        run: |
+          node --version
+          PYTHONPATH=app python3 -B -m unittest discover -s tests -p 'test_*ui.py' -v
+      - name: Exercise browser interactions in headless Chromium
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ui"
+          source "$RUNNER_TEMP/ui/bin/activate"
+          pip install jinja2==3.1.6 playwright==1.51.0
+          playwright install --with-deps chromium
+          PYTHONPATH=app python -B -m unittest discover -s tests -p 'test_*browser.py' -v
+      - name: Build once, run the suite and probe the service
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="cutzenfriend/cardandcalsyncer:ci-$GITHUB_SHA"
+          docker buildx build --platform linux/amd64 --provenance=false --load \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
+          opts=(--network none --tmpfs /data:uid=1000 --tmpfs /config:uid=1000 --tmpfs /logs:uid=1000)
+          docker run --rm "${opts[@]}" -v "$PWD/tests:/tests:ro" -e PYTHONPATH=/app \
+            "$image" python -B -m unittest discover -s /tests -v
+          docker run -d --name smoke "${opts[@]}" "$image"
+          trap 'docker rm -f smoke' EXIT
+          docker exec smoke python -c '
+          import time, urllib.request
+          for _ in range(30):
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=2) as r:
+                      if r.status == 200:
+                          print("Health: HTTP 200")
+                          break
+              except OSError:
+                  pass
+              time.sleep(1)
+          else:
+              raise SystemExit("Health check failed")'
+          docker save "$image" | gzip -1 > image.tar.gz
+          echo "$image" | tee IMAGE
+          sha256sum image.tar.gz | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cacs-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            image.tar.gz
+            IMAGE
+            SHA256SUMS
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error

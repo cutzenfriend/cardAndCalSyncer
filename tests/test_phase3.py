@@ -83,7 +83,10 @@ class ClearIntegration(unittest.IsolatedAsyncioTestCase):
         calendar.data = {'future': (Item(raw), '"one"'),
                          'past': (Item(raw.replace('2099','2000').replace('future','past')), '"two"')}
         payload = dict(pair='p', side='a', collection='one', months=1)
-        with tempfile.TemporaryDirectory() as status, patch.object(enrich,'STATUS_PATH', status),              patch.object(enrich, '_collection_deltas', return_value={'one': ({'url':'one'}, {})}),              patch('vdirsyncer.cli.utils.storage_instance_from_config', AsyncMock(return_value=calendar)):
+        deltas = {'one': ({'url':'one', 'collection':'a'}, {'url':'other', 'collection':'b'})}
+        with tempfile.TemporaryDirectory() as status, patch.object(enrich,'STATUS_PATH', status), \
+             patch.object(enrich, '_collection_deltas', return_value=deltas), \
+             patch('vdirsyncer.cli.utils.storage_instance_from_config', AsyncMock(return_value=calendar)):
             state = Path(status) / 'p__one' / 'one.items'
             state.parent.mkdir()
             state.touch()

@@ -8,6 +8,11 @@ nothing here promises a stable interface yet.
 
 ### Added
 
+- Review duplicate contacts in linked iCloud and Google address books. Protect
+  a personal card, choose keepers and review field conflicts before confirming.
+  Existing copies are not removed during installation. Duplicate maintenance
+  includes local backups, restore previews and mapping-specific sync holds.
+
 - Configurable display time zone and event-aware calendar parsing. The Clear
   date filter now uses event dates instead of time zone transition dates.
 - Clear requires a complete preview and explicit confirmation. Full clears also
@@ -19,6 +24,10 @@ nothing here promises a stable interface yet.
 
 ### Fixed
 
+- Hold suspicious contact UID replacements before syncing a delete/create loop
+  between iCloud and Google. Guarded runs no longer retry as unprotected writes
+  or reset the sync cache automatically when a side appears empty. This also
+  includes the protection previously shipped in the separate hotfix image.
 - Evaluate the DEBUG sync as a real second attempt. Report successful retries,
   combine activities and avoid duplicate failure alerts. Do not treat network
   failures immediately after an item operation as harmless skips.

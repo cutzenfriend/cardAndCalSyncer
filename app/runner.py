@@ -14,11 +14,13 @@ import alerts
 import clear as clear_mod
 import clear_journal
 import confgen
+import contact_guard
 import counts as counts_mod
 import diagnose as diag_mod
 import enrich
 import fixuids
 import incidents
+from mapping_safety import linked_mappings
 import sync_attempts
 import repair_journal
 import parser
@@ -188,7 +190,9 @@ class Runner:
         db.close_interrupted_runs(_now())
         self.db = db
         self.store = store
+        from dup_api import Maintenance
         self._lock = asyncio.Lock()
+        self.duplicates = Maintenance(self)
         self.busy = False
         self.busy_since: float | None = None
         self.busy_what: str | None = None
@@ -444,12 +448,24 @@ class Runner:
                 self.busy_since = None
                 self._op_task = None
 
-    def write_hold(self, pair: str | None, collection: str | None) -> str | None:
+    def _journal_hold(self, pair, collection):
         if clear_journal.blocked(self.db.path, pair, collection):
             return "unfinished Clear"
-        if repair_journal.blocked(self.db.path, pair, collection):
+        if repair_journal.unfinished(self.db.path, pair, collection):
             return "unfinished UID repair"
         return None
+
+    def linked_hold(self, pair: str | None, collection: str | None) -> str | None:
+        """Exclude the selection itself: its journal authorizes legal resumes."""
+        for pid, mapping in linked_mappings(self.store.get(), pair, collection):
+            if hold := self._journal_hold(pid, mapping[0]):
+                return hold
+        return None
+
+    def write_hold(self, pair: str | None, collection: str | None) -> str | None:
+        if self.duplicates.blocked(pair, collection):
+            return "contact duplicate operation"
+        return self._journal_hold(pair, collection) or self.linked_hold(pair, collection)
 
     async def _run_sync_inner(self, pair: str | None, collection: str | None,
                               trigger: str) -> dict[str, Any]:
@@ -516,7 +532,9 @@ class Runner:
         conf, secret_env = confgen.generate(cfg, only_pair=pair, only_collection=collection)
         self._write_conf(CONFIG_FILE, conf)
 
-        cmd = ["vdirsyncer", "-v", "INFO", "-c", CONFIG_FILE, "sync", vpair]
+        guard = contact_guard.command(cfg, pair, collection, self.db, secret_env,
+                                      confgen.STATUS_PATH)
+        cmd = (guard or ["vdirsyncer"]) + ["-v", "INFO", "-c", CONFIG_FILE, "sync", vpair]
         rc, lines = await self._exec(cmd, secret_env, run_id)
 
         # First sync of this mapping (no cache) or after a direction change:
@@ -539,7 +557,7 @@ class Runner:
         # mapping's status and retry once — with no status the sync is create-only
         # (it re-mirrors from the other side and can't delete anything), so this
         # is safe and is exactly the clear-then-sync workflow.
-        if rc != 0 and any("was completely emptied" in l for l in lines):
+        if not guard and rc != 0 and any("was completely emptied" in l for l in lines):
             removed = clear_mod._reset_sync_status(pair, collection)
             log.info("sync run #%s: a side was emptied — reset status (%s file(s)) "
                      "and retrying as a fresh first sync", run_id, len(removed))
@@ -548,7 +566,7 @@ class Runner:
         parsed = parser.parse_sync_output(lines)
 
         rejected = auth_failure(lines)
-        retried = sync_attempts.should_retry(rc, parsed, rejected)
+        retried = not guard and sync_attempts.should_retry(rc, parsed, rejected)
         final = parsed
         if retried:
             dbg = ["vdirsyncer", "-v", "DEBUG", "-c", CONFIG_FILE, "sync", vpair]
@@ -628,9 +646,23 @@ class Runner:
         )
         self.prune()
 
-        if failed or not parsed.skipped:
+        held = guard and any(w.startswith(("New contact UID loop", "Contact UID guard held"))
+                             for w in parsed.warnings)
+        if held:
+            log.warning("sync run #%s: contact UID guard active, review held cards", run_id)
+            al = cfg.get("alerts", {})
+            if (al.get("apprise_urls") and al.get("on_failure", True)
+                    and any(w.startswith("New contact UID loop") for w in parsed.warnings)):
+                try:
+                    alerts.notify(al["apprise_urls"], "⚠ CaCs: contact UID change",
+                                  f"Run #{run_id}: possible duplicate loop. Affected cards are held "
+                                  "on this mapping. Review before resetting sync state.", kind="warning")
+                except Exception:
+                    log.warning("sync run #%s: contact hold alert could not be sent", run_id)
+        if failed or (not held and not parsed.skipped):
             reason = rejected or (parsed.errors[0] if parsed.errors else None)
             self._record_outcome(cfg, pair, collection, run_id, status, reason)
+
 
         # best-effort: fetch human titles/dates for changed items (never fatal)
         if enrich_items:
@@ -707,9 +739,11 @@ class Runner:
                     return {"status": "failed", "reason": "unknown pair", "detail": ""}
                 if hold := self.write_hold(pair, collection):
                     return {"status": "failed", "reason": hold, "detail": ""}
+                svc = cfg["pairs"][pair].get("service", "calendar")
+                if svc == "contacts" and (hold := diag_mod.probe_hold(cfg, pair, collection)):
+                    return {"status": "failed", "reason": hold, "detail": ""}
                 run_id = self.db.start_run("diagnose", pair, "manual", _now(),
                                            collection=collection)
-                svc = cfg["pairs"][pair].get("service", "calendar")
 
                 # Contacts: probe what the (Google) target's CardDAV will accept,
                 # by trying a few create variations (the real question, since
@@ -719,10 +753,13 @@ class Runner:
                         diag_mod.probe_target(self.store, pair, collection), timeout=150)
                     summ = "; ".join(f"{r['label']}: {'OK' if r['ok'] else 'rejected'}"
                                      for r in res.get("results", []))
-                    self.db.finish_run(run_id, status="success", finished_at=_now(), rc=0,
-                                       n_create=0, n_update=0, n_delete=0, n_errors=0,
-                                       log=res.get("error") or summ or "probe done")
+                    error = res.get("error")
+                    self.db.finish_run(run_id, status="failed" if error else "success", finished_at=_now(),
+                                       rc=-1 if error else 0, n_create=0, n_update=0, n_delete=0,
+                                       n_errors=int(bool(error)), log=error or summ or "probe done")
                     self.prune()
+                    if error:
+                        res.update(status="failed", reason=error, detail="")
                     return {"mode": "probe", "run_id": run_id, **res}
 
                 # Calendars (and anything else): capture the first failing item's
@@ -791,7 +828,11 @@ class Runner:
             self.busy_what = "clear"
             self.busy_pair = pair
             try:
+                if self.duplicates.blocked(pair, collection):
+                    raise ValueError("Finish duplicate maintenance first")
                 if execute:
+                    if hold := self.linked_hold(pair, collection):
+                        raise ValueError(f"Resolve linked {hold} before clearing")
                     if repair_journal.unfinished(self.db.path, pair, collection):
                         raise ValueError("Resolve the unfinished UID repair before clearing")
                     if not token or confirmed is not True:
@@ -866,7 +907,11 @@ class Runner:
             self.busy_what = "repair"
             self.busy_pair = pair
             try:
+                if self.duplicates.blocked(pair, collection):
+                    raise ValueError("Finish duplicate maintenance first")
                 if execute:
+                    if hold := self.linked_hold(pair, collection):
+                        raise ValueError(f"Resolve linked {hold} before repairing UIDs")
                     if clear_journal.blocked(self.db.path, pair, collection):
                         raise ValueError("Resume Clear before repairing UIDs")
                     run_id = self.db.start_run("repair", pair, "manual", _now(),
@@ -916,6 +961,8 @@ class Runner:
             self.busy_since = time.time()
             self._op_task = asyncio.current_task()
             try:
+                if self.duplicates.blocked(pair):
+                    return {"status": "failed", "error": "Finish duplicate maintenance first"}
                 return await self._discover_inner(pair, list_all)
             finally:
                 self.busy = False

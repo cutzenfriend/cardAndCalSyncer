@@ -38,7 +38,7 @@ class RepairIntegration(unittest.IsolatedAsyncioTestCase):
         import runner
         self.r._exec = AsyncMock(return_value=(0, []))
         with patch.object(runner, 'repair_journal', create=True) as journal:
-            journal.blocked.side_effect = lambda path, pair, short: short in ('one', None)
+            journal.unfinished.side_effect = lambda path, pair, short: short in ('one', None)
             result = await self.r.run_sync('p', 'one', 'manual')
             self.assertEqual(result['status'], 'skipped')
             self.assertTrue(result['warnings'])
@@ -54,7 +54,8 @@ class RepairIntegration(unittest.IsolatedAsyncioTestCase):
         from test_fixuids import Calendar
         cal = Calendar()
         req = Mock(json=AsyncMock(return_value=dict(pair='p', side='a', collection='one')))
-        with patch('enrich._collection_deltas', return_value={'one': ({'url':'one'}, {})}), \
+        deltas = {'one': ({'url':'one', 'collection':'a'}, {'url':'other', 'collection':'b'})}
+        with patch('enrich._collection_deltas', return_value=deltas), \
              patch('vdirsyncer.cli.utils.storage_instance_from_config', AsyncMock(return_value=cal)):
             preview = await self.main._do_fix(req, False)
             self.assertTrue(preview['complete'])
@@ -96,7 +97,7 @@ class RepairIntegration(unittest.IsolatedAsyncioTestCase):
         cal = Calendar()
         cal.fail = 'delete'
         req = Mock(json=AsyncMock(return_value=dict(pair='p', side='a', collection='one')))
-        deltas = {'one': ({'url': 'one'}, {})}
+        deltas = {'one': ({'url':'one', 'collection':'a'}, {'url':'other', 'collection':'b'})}
         with patch('enrich._collection_deltas', return_value=deltas), \
              patch('vdirsyncer.cli.utils.storage_instance_from_config', AsyncMock(return_value=cal)):
             first = await self.main._do_fix(req, True)

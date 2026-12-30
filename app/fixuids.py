@@ -13,6 +13,7 @@ from vdirsyncer.exceptions import NotFoundError
 from vdirsyncer.utils import generate_href
 
 import enrich
+from mapping_safety import checked_deltas
 import repair_journal as journal
 
 DEFAULT_THRESHOLD = 50
@@ -218,7 +219,13 @@ async def run_fix(store, pair_id: str, side: str, collection: str | None,
         short = mapping[0]
         if collection and collection != short:
             continue
-        delta = deltas.get(short, ({}, {}))[0 if side == 'a' else 1]
+        if short in configs:
+            raise ValueError('Ambiguous mapping; reload collections')
+        # A single absent mapping can still be journalled for later discovery.
+        # Never start a batch with a missing or stale target.
+        delta = None
+        if short in deltas or not collection:
+            delta = checked_deltas(deltas, mapping)[0 if side == 'a' else 1]
         conf = enrich.build_collection_config(acc_id, acc, svc, delta) if delta else None
         configs[short] = conf
         mapping_id = journal.mapping_id(pair, mapping[:3])

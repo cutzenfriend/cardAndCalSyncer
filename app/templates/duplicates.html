@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ app_name }} · Duplicates{% endblock %}
+{% block nav_dup %}active{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/static/duplicates.css?v={{ asset_v }}">
+<div id="duplicates">
+  <div class="pagehead">
+    <h1>Contact duplicates</h1>
+    <p class="lede">Review one group at a time. Scanning never deletes contacts. In one-way sync, Radicale is a backup destination only.</p>
+  </div>
+  <p id="notice" role="status"></p>
+  <div id="dup-progress" role="status"></div>
+  <div id="workspace">
+    <section class="group dup-box">
+      {% if books %}
+      <div class="dup-row">
+        <label>Address book<select id="book">
+          {% for book in books %}<option data-scope='{{ {"pair":book.pair,"collection":book.collection}|tojson }}'>{{ book.label }}</option>{% endfor %}
+        </select></label>
+        <button class="btn primary" id="scan">Scan</button>
+      </div>
+      {% else %}No address books available. Check your contact pairs in Configuration.{% endif %}
+      <div id="results" hidden>
+        <p id="backups"></p>
+        <label>Search groups<input type="search" id="query" placeholder="Name, email or phone"></label>
+        <div class="dup-grid">
+          <div><p id="count" role="status"></p><div id="groups"></div><div class="dup-row" id="pager"></div></div>
+          <div id="review"></div>
+        </div>
+      </div>
+    </section>
+    <section class="group dup-box">
+      <div class="dup-row">
+        <h2>Backups &amp; recovery</h2>
+        <button class="btn small" id="refresh">Refresh history</button>
+      </div>
+      <p>Pin backups you want to keep. Downloaded files contain private contact data.</p>
+      <form class="dup-row" id="retention">
+        <label>Retention days<input id="days" type="number" required min="1" step="1"></label>
+        <button class="btn">Save retention</button>
+      </form>
+      <div id="records"></div>
+    </section>
+  </div>
+  <dialog id="plan" aria-labelledby="plan-title"></dialog>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/duplicates.js?v={{ asset_v }}"></script>{% endblock %}

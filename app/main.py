@@ -269,6 +269,13 @@ def _status_payload() -> dict[str, Any]:
         "totals": db.stats(),
         "last_run": dict(last) if last else None,
         "auth_blocks": _auth_blocks(cfg),
+        "duplicate_progress": (runner.duplicates.service.progress()
+                               if runner.duplicates.service is not None else []),
+        "duplicate_blocks": [
+            f"{pair.get('name') or pid} · {(pair.get('labels') or {}).get(short) or short}"
+            for pid, short in runner.duplicates.holds()
+            for pair in [cfg["pairs"].get(pid, {})]
+        ],
         "clear_blocks": [
             f"{pair.get('name') or pid} · {(pair.get('labels') or {}).get(short) or short}"
             for pid, short in clear_journal.holds(db.path)
@@ -396,11 +403,18 @@ def google_oauth_start(account: str, request: Request, _: str = Depends(require_
     return RedirectResponse(f"{GOOGLE_AUTH_URL}?{params}", status_code=303)
 
 
-def _google_complete(request: Request, acc_id: str, code: str) -> None:
+async def _google_complete(request: Request, acc_id: str, code: str) -> None:
     """Exchange an auth code for tokens, store them, mark the account connected.
 
     Raises ValueError('unknown_account'|'no_refresh_token') for handled cases.
     """
+    def available():
+        for pid, pair in store.get()["pairs"].items():
+            if acc_id in (pair.get("a"), pair.get("b")) and any(
+                    p == pid for p, _ in runner.duplicates.active):
+                raise ValueError("Finish duplicate maintenance before reconnecting")
+
+    available()
     acc = store.account(acc_id)
     if not acc or acc.get("kind") != "google":
         raise ValueError("unknown_account")
@@ -414,11 +428,21 @@ def _google_complete(request: Request, acc_id: str, code: str) -> None:
     req = urllib.request.Request(
         GOOGLE_TOKEN_URL, data=body,
         headers={"Content-Type": "application/x-www-form-urlencoded"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        token = json.load(r)
+    def exchange():
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.load(r)
+
+    token = await asyncio.to_thread(exchange)
+    available()
+    if store.account(acc_id) != acc:
+        raise ValueError("Account changed during authorization")
     if not token.get("refresh_token"):
         raise ValueError("no_refresh_token")
-    _write_google_token(acc_id, token)
+    async with runner.duplicates.serial:
+        await runner.duplicates.verify_google(acc_id, acc, token)
+        if store.account(acc_id) != acc or runner.busy:
+            raise ValueError("Account changed or sync busy. Try reconnecting later.")
+        _write_google_token(acc_id, token)
     accounts = store.get()["accounts"]
     accounts[acc_id]["google_connected"] = True
     store.replace("accounts", accounts)
@@ -434,7 +458,7 @@ def _parse_oauth_response(pasted: str) -> tuple[str | None, str | None]:
 
 
 @app.get("/oauth/google/callback")
-def google_oauth_callback(request: Request, _: str = Depends(require_page),
+async def google_oauth_callback(request: Request, _: str = Depends(require_page),
                           code: str | None = None, state: str | None = None,
                           error: str | None = None):
     if error:
@@ -443,7 +467,7 @@ def google_oauth_callback(request: Request, _: str = Depends(require_page),
     if not data or "acc" not in data or not code:
         return RedirectResponse("/config?google=error&msg=invalid_state", status_code=303)
     try:
-        _google_complete(request, data["acc"], code)
+        await _google_complete(request, data["acc"], code)
     except ValueError as e:
         return RedirectResponse(f"/config?google=error&msg={urllib.parse.quote(str(e))}", status_code=303)
     except Exception as exc:
@@ -467,7 +491,7 @@ async def google_finish(request: Request, _: str = Depends(require_api)):
     if not code:
         raise HTTPException(400, "No 'code=' found in the pasted URL")
     try:
-        _google_complete(request, acc_id, code)
+        await _google_complete(request, acc_id, code)
     except ValueError as e:
         msg = {"no_refresh_token": "No refresh token returned — revoke CaCs under your "
                "Google account's third-party access, then connect again.",
@@ -486,6 +510,60 @@ def dashboard(request: Request, _: str = Depends(require_page)):
         "runs": [dict(r) for r in db.list_runs(limit=10, kind="sync")],
         "activities": [dict(a) for a in db.recent_activities(limit=15)],
     })
+
+
+_PRIVATE = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+
+
+@app.get("/duplicates", response_class=HTMLResponse)
+def duplicates_page(request: Request, _: str = Depends(require_page)):
+    books = []
+    for key, pair in store.get()["pairs"].items():
+        if pair.get("service") != "contacts":
+            continue
+        for mapping in pair.get("collections", []):
+            if mapping and confgen.mapping_dirconf(mapping, pair)[0] == "both":
+                books.append({"pair": key, "collection": mapping[0],
+                              "label": f"{pair.get('name') or key} · {mapping[0]}"})
+    return templates.TemplateResponse(request, "duplicates.html", {"books": books}, headers=_PRIVATE)
+
+
+@app.post("/api/duplicates/{action}")
+async def duplicates_action(action: str, request: Request, _: str = Depends(require_api)):
+    from dup_api import WRITES, LOCAL
+    if action not in WRITES | LOCAL | {"scan", "preview", "restore_preview", "protect"}:
+        raise HTTPException(404, "Unknown operation")
+    if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+        raise HTTPException(403, "Same-origin requests only")
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "JSON required")
+    try:
+        data = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Invalid JSON")
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Expected an object")
+    try:
+        result = await runner.duplicates.run(action, data)
+        return JSONResponse(result, headers=_PRIVATE)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    except Exception as exc:
+        log.warning("Duplicate operation %s failed (%s)", action, type(exc).__name__)
+        raise HTTPException(502, "Operation interrupted. Check duplicate history before continuing.")
+
+
+@app.get("/api/duplicates/download/{token}")
+async def download_duplicates(token: str, _: str = Depends(require_api)):
+    import re
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", token):
+        raise HTTPException(404, "Invalid backup")
+    try:
+        path = runner.duplicates.backend().download(token)
+    except (ValueError, OSError, KeyError):
+        raise HTTPException(404, "Backup unavailable")
+    return FileResponse(path, filename=f"contacts-{token}.zip", media_type="application/zip",
+                        headers=_PRIVATE)
 
 
 @app.get("/runs", response_class=HTMLResponse)
@@ -628,6 +706,8 @@ async def api_save_account(request: Request, _: str = Depends(require_api)):
     if acc_id not in accounts:
         acc["kind"] = "caldav"
     _apply_secrets(acc, {k: v for k, v in body.items() if k != "id"})
+    changed = {key for key in old.keys() | acc.keys() if old.get(key) != acc.get(key)}
+    runner.duplicates.check_config(account=acc_id, credentials_only=changed <= {"password", "client_secret"})
     identity_fields = ("kind", "url", "username", "cal_url", "card_url", "client_id",
                        "type", "collection", "token_file")
     identity_changed = any(old.get(k) != acc.get(k) for k in identity_fields)
@@ -676,6 +756,7 @@ async def api_save_pair(request: Request, _: str = Depends(require_api)):
         raise HTTPException(400, "Invalid direction")
     pairs = cfg["pairs"]
     pid = body.get("id") or secrets.token_hex(4)
+    runner.duplicates.check_config(pid=pid, contacts=body.get("service") == "contacts")
     if pid in pairs and _clear_open(pid):
         raise HTTPException(409, "Finish Clear before changing this pair")
     default_conflict = body.get("conflict_resolution", "a wins")
@@ -718,6 +799,7 @@ async def api_save_pair(request: Request, _: str = Depends(require_api)):
 
 @app.delete("/api/pairs/{pair_id}")
 async def api_del_pair(pair_id: str, _: str = Depends(require_api)):
+    runner.duplicates.check_config(pid=pair_id)
     if _clear_open(pair_id):
         raise HTTPException(409, "Finish Clear before removing this pair")
     if _repair_open(pair_id):

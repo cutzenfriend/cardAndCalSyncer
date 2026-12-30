@@ -1,0 +1,126 @@
+name: Promote tested Docker image
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Publish the version first; latest requires a separate validated release
+        type: choice
+        options: [v0.1.2-beta, latest]
+        required: true
+      run_id:
+        description: Successful Test and archive image run ID (push to main)
+        type: string
+        required: true
+      archive_sha256:
+        description: SHA256 of image.tar.gz from that run's summary (not the ZIP digest)
+        type: string
+        required: true
+permissions:
+  actions: read
+  contents: read
+concurrency: docker-hub-promotion
+jobs:
+  publish:
+    if: github.repository == 'cutzenfriend/cardAndCalSyncer' && github.ref == 'refs/heads/main'
+    environment: dockerhub
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      IMAGE: cutzenfriend/cardandcalsyncer
+      VERSION: v0.1.2-beta
+      TARGET: ${{ inputs.target }}
+      RUN_ID: ${{ inputs.run_id }}
+      ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+    steps:
+      - name: Require the release tag and successful main CI at this exact revision
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ && "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$TARGET" == "$VERSION" || "$TARGET" == latest ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          tag_sha=$(gh api "$repo/commits?sha=refs/tags/$VERSION&per_page=1" --jq '.[0].sha')
+          test "$tag_sha" = "$GITHUB_SHA"
+          gh api "$repo/actions/runs/$RUN_ID" | jq -er \
+            --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            select(.event == "push" and .head_branch == "main" and .head_sha == $sha
+              and .head_repository.full_name == $repo and .path == ".github/workflows/ci.yml"
+              and .status == "completed" and .conclusion == "success") |
+            "attempt=\(.run_attempt)"' >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          name: cacs-linux-amd64-${{ github.sha }}-${{ steps.source.outputs.attempt }}
+      - name: Check archive, config digest, revision and platform without running the image
+        run: |
+          set -euo pipefail
+          printf '%s  image.tar.gz\n' "$ARCHIVE_SHA256" | sha256sum -c -
+          source_image="$IMAGE:ci-$GITHUB_SHA"
+          test "$(cat IMAGE)" = "$source_image"
+          python3 - "$source_image" <<'PY' >> "$GITHUB_ENV"
+          import hashlib, json, os, sys, tarfile
+          with tarfile.open('image.tar.gz') as archive:
+              entry, = json.load(archive.extractfile('manifest.json'))
+              assert entry['RepoTags'] == [sys.argv[1]]
+              data = archive.extractfile(entry['Config']).read()
+              config = json.loads(data)
+              assert (config['os'], config['architecture']) == ('linux', 'amd64')
+              assert config['config']['Labels']['org.opencontainers.image.revision'] == os.environ['GITHUB_SHA']
+              print('CONFIG_DIGEST=sha256:' + hashlib.sha256(data).hexdigest())
+          PY
+          docker load -i image.tar.gz
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$source_image")" = "linux/amd64 $GITHUB_SHA"
+          docker tag "$source_image" "$IMAGE:$TARGET"
+      - name: Validate registry state, publish one tag and verify the remote config
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current_revision() {
+            repo="repos/$GITHUB_REPOSITORY"
+            test "$(gh api "$repo/commits?sha=refs/tags/$VERSION&per_page=1" --jq '.[0].sha')" = "$GITHUB_SHA"
+            test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          }
+          pull=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$IMAGE:pull" | jq -er .token)
+          manifest() {
+            curl -sS -H "Authorization: Bearer $pull" \
+              -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+              -o manifest.json -w '%{http_code}' "https://registry-1.docker.io/v2/$IMAGE/manifests/$1"
+          }
+          check_config() {
+            jq -e --arg digest "$CONFIG_DIGEST" '.config.digest == $digest' manifest.json
+          }
+          status=$(manifest "$VERSION")
+          if [[ "$TARGET" == latest ]]; then
+            test "$status" = 200
+            check_config
+            cp manifest.json version.json
+            media=$(jq -er '.mediaType' version.json)
+            [[ "$media" == application/vnd.oci.image.manifest.v1+json || "$media" == application/vnd.docker.distribution.manifest.v2+json ]]
+            push=$(curl -fsS -u "cutzenfriend:$DOCKERHUB_TOKEN" \
+              "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$IMAGE:pull,push" | jq -er .token)
+            echo "::add-mask::$push"
+            unset DOCKERHUB_TOKEN
+            current_revision
+            # Reuse the exact remote bytes, never reserialize the local image.
+            curl -fsS -X PUT -H "Authorization: Bearer $push" -H "Content-Type: $media" \
+              --data-binary @version.json "https://registry-1.docker.io/v2/$IMAGE/manifests/latest"
+            unset push
+          else
+            test "$status" = 404
+            jq -e '.errors[0].code == "MANIFEST_UNKNOWN"' manifest.json
+            trap 'docker logout' EXIT
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login -u cutzenfriend --password-stdin
+            unset DOCKERHUB_TOKEN
+            current_revision
+            docker push --platform linux/amd64 "$IMAGE:$VERSION"
+          fi
+          test "$(manifest "$TARGET")" = 200
+          check_config
+          if [[ "$TARGET" == latest ]]; then cmp version.json manifest.json; fi
+          echo "$IMAGE:$TARGET manifest sha256:$(sha256sum manifest.json | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"

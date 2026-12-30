@@ -70,6 +70,16 @@ class MergeTests(unittest.TestCase):
 
 
 class SanitizeTests(unittest.TestCase):
+    def test_guard_flag_preserves_http_status_and_uid_but_not_secrets(self):
+        for flag in ('0', '1'):
+            with self.subTest(flag=flag):
+                env = {'CACS_GUARD_MIRROR': flag, 'CACS_GUARD_SECRET': 'private'}
+                lines = ['error: p/c: 401', 'Copying (uploading) item uid101 to s/c']
+                self.assertEqual([attempts.sanitize(line, env) for line in lines], lines)
+                self.assertNotIn('private', attempts.sanitize('error: private', env))
+                env['PASSWORD'] = flag
+                self.assertNotIn(flag, attempts.sanitize('error: ' + flag, env))
+
     def test_debug_is_allowlisted_even_for_continuations(self):
         for line in ("debug: BEGIN:VCALENDAR", "debug: SUMMARY:Private",
                      "debug:   Private", "debug: Private", "Private",

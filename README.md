@@ -199,13 +199,46 @@ The app icon is generated, not drawn by hand: `python3 tools/make-icons.py app/s
 re-renders every size from one script with no dependencies. Re-run it only if the mark or
 the accent colour changes; the PNGs it writes are committed.
 
+### Reviewing duplicate contacts
+
+Two-way iCloud / Google contact sync now [holds suspicious UID changes](docs/contact-guard.md)
+**before** they can turn a replacement into a delete and a new upload. A hold
+is not a cleanup: check the run warnings, even after a successful sync.
+
+1. Open **Duplicates**, select the linked address books and scan. Scanning does
+   not change remote contacts. A copy on each side is normally a mirror, not
+   a reason to delete one. A one-way backup is not a source for the merge.
+2. Compare the suggested cards. Check your personal card on the device and
+   protect it explicitly: not all providers expose the “Me” marker over CardDAV.
+   Choose a keeper for each affected book and resolve conflicting fields. The
+   keepers must share a UID. For matches to an account email, protect one
+   personal card in each affected book. If no common keeper exists, do not
+   force a merge by deleting one side manually.
+3. Review the proposed changes before confirming. Keep a separate provider
+   backup. The local operation archive contains personal information; restrict
+   access to `/data/backups/duplicates/` and any downloaded ZIPs. Do not send
+   them with public bug reports.
+4. Check the operation history before resuming interrupted work. Affected
+   mappings are held independently of the global schedule. Do not clear the
+   sync cache or switch to an older version while work is pending. Other
+   clients can still change cards, so avoid editing during cleanup.
+
+After a merge or restore, the affected UIDs (including keepers) are frozen on
+linked one-way contact mirrors. Their archived copies survive, but future edits
+to these UIDs will not propagate to the mirror. Backups expire after 90 days by
+default unless pinned or unfinished. A ZIP is not a full app snapshot: retain
+the private journal and sync status too.
+
+Installation does **not** start a cleanup. Review the first sync and the next
+cycle after a cleanup. A container rollback cannot reverse provider writes.
+
 ## Notes & limitations
 
 - **No true real-time** — iCloud CalDAV offers no push. CaCs polls on an
   interval (default 300 s, down to 30 s) and transfers only deltas via sync token.
-- **Initial sync / duplicates:** vdirsyncer matches by UID, so duplicates only
-  happen when the *same* event has *different* UIDs on each side. If you do get
-  duplicates, the reliable fix is to set the pair to **one-way (A→B)**, use
+- **Initial sync / duplicates:** vdirsyncer matches by UID, not by name.
+  For contacts, use the review steps above. To rebuild a disposable mirror
+  from a verified source, set the pair to **one-way (A→B)** and use
   **Configuration → pair → Clear B…** only if you intend to delete the target
   items permanently. Back up the target yourself first. Complete the preview
   and confirm the selection. For a full clear, type each calendar or address
@@ -224,9 +257,9 @@ the accent colour changes; the PNGs it writes are committed.
 - **Google Contacts rejects creates of trashed UIDs:** when you delete/clear
   Google contacts they go to **Trash** for ~30 days and keep their UIDs, so a
   re-sync that re-creates them gets `400 INVALID_ARGUMENT` (Google's stand-in for
-  "already exists"). Empty **Google Contacts → Trash → Delete forever** before
-  re-syncing. The per-mapping **Diagnose** button (Configuration → contacts pair)
-  confirms this: it create-tests a real contact as-is vs. with a fresh UID.
+  "already exists"). Check Trash before trying to restore a missing contact.
+  Do not empty it to force a sync. **Diagnose** is not a read-only check:
+  it tests creating a real contact as-is and with a fresh UID.
 - **iCloud rejects over-long UIDs:** iCloud returns 404 on upload for events
   with very long UIDs (e.g. 64-char Outlook/Exchange GlobalObjectIds), and
   vdirsyncer aborts the collection on the first failure. Use **Configuration →
@@ -279,18 +312,13 @@ Set these in the `environment:` block of your compose file (all optional):
 ```sh
 git clone https://github.com/cutzenfriend/cardAndCalSyncer.git
 cd cardAndCalSyncer
-docker build -t cutzenfriend/cardandcalsyncer:latest .
-# maintainer: publish to Docker Hub
-docker push cutzenfriend/cardandcalsyncer:latest
+docker build -t cacs:local .
 ```
 
-A multi-arch build (amd64/arm64):
-
-```sh
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -t cutzenfriend/cardandcalsyncer:0.1.0-beta \
-  -t cutzenfriend/cardandcalsyncer:latest --push .
-```
+Maintainers: publish only the tested Linux/amd64 archive via **Promote tested
+Docker image** on the current tagged `main` commit. Verify the versioned image
+before separately approving promotion of its registry manifest to `latest`.
+See the [release checklist](docs/releases/v0.1.2-beta.md).
 
 ## License
 

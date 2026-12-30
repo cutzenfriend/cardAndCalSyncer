@@ -11,6 +11,7 @@ import aiohttp
 from vdirsyncer.exceptions import NotFoundError, PreconditionFailed
 import clear_journal as journal
 import enrich
+from mapping_safety import checked_deltas
 from fixuids import strong
 from store import vpair_name
 
@@ -160,7 +161,7 @@ async def run_clear(store, pair_id, side, months, execute, collection=None, *,
         if collection is not None and collection != short:
             continue
         _check_mapping(pair_id, short)
-        delta = deltas.get(short, ({}, {}))[0 if side == 'a' else 1]
+        delta = checked_deltas(deltas, mapping)[0 if side == 'a' else 1]
         conf = enrich.build_collection_config(acc_id, acc, svc, delta) if delta else None
         if not conf or short in configs:
             raise ValueError('Missing or ambiguous mapping; reload collections')
