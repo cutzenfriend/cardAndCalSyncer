@@ -4,7 +4,7 @@ CaCs syncs calendars and contacts between iCloud, Google and other CalDAV or
 CardDAV servers. Run one Docker container and use the web UI to map collections,
 choose one-way or two-way sync and review changes.
 
-[Install](#installation) · [Providers](#setting-up-providers) · [Duplicates](#reviewing-duplicate-contacts) · [Warnings](#warnings-and-limitations) · [Screenshots](#screenshots) · [v0.1.4-beta release notes](docs/releases/v0.1.4-beta.md) · [Changelog](CHANGELOG.md)
+[Install](#installation) · [Providers](#setting-up-providers) · [Duplicates](#reviewing-duplicate-contacts) · [Warnings](#warnings-and-limitations) · [Screenshots](#screenshots) · [v0.1.5-beta release notes](docs/releases/v0.1.5-beta.md) · [Changelog](CHANGELOG.md)
 
 > [!WARNING]
 > **CaCs writes to live accounts.** A wrong direction, mapping or repair can
@@ -15,12 +15,12 @@ choose one-way or two-way sync and review changes.
 
 Use Docker Compose on Linux/amd64. Save this as `docker-compose.yml` in a new
 folder. It pins the [Docker Hub image](https://hub.docker.com/r/cutzenfriend/cardandcalsyncer)
-to `v0.1.4-beta`. No `.env` file is required.
+to `v0.1.5-beta`. No `.env` file is required.
 
 ```yaml
 services:
   cacs:
-    image: cutzenfriend/cardandcalsyncer:v0.1.4-beta
+    image: cutzenfriend/cardandcalsyncer:v0.1.5-beta
     container_name: cacs
     restart: unless-stopped
     ports:
@@ -120,7 +120,7 @@ Check run warnings even after a successful sync. A hold does not fix duplicates.
    and confirm they belong to the same person. Each book keeps its original UID.
    A shared name or email alone never creates a link.
 4. **Review the preview.** It lists the actual values the merge would add.
-   In v0.1.4-beta, harmless formatting differences in `EMAIL` and `TEL` no
+   Since v0.1.4-beta, harmless formatting differences in `EMAIL` and `TEL` no
    longer add redundant entries. For example, `+1 202 555 0100` and
    `+1-202-555-0100` count as one number with the same label. Different labels
    such as `HOME` and `WORK` stay separate. CaCs never guesses a country code.
@@ -129,6 +129,12 @@ Check run warnings even after a successful sync. A hold does not fix duplicates.
    before resuming. Affected mappings stay on hold independently of the global
    schedule. Do not clear the sync cache or downgrade while work is pending.
    Review the next sync cycle.
+
+**If a linked update is held**, pause sync and check both cards. In **Duplicates**,
+scan the two-way mapping and look for **Held UID links**, even if there are no
+remaining duplicates. Preview a single release only if both cards are correct.
+Confirmation refreshes local sync state without writing to either provider.
+[Review procedure and limitations](docs/contact-guard.md).
 
 > [!IMPORTANT]
 > After a merge or restore, linked one-way mirrors keep their archived copies
@@ -264,7 +270,7 @@ FastAPI schedules [vdirsyncer](https://github.com/pimutils/vdirsyncer) runs and 
 ## Build from source
 
 ```sh
-git clone --branch v0.1.4-beta https://github.com/cutzenfriend/cardAndCalSyncer.git
+git clone --branch v0.1.5-beta https://github.com/cutzenfriend/cardAndCalSyncer.git
 cd cardAndCalSyncer
 docker build -t cacs:local .
 ```
@@ -272,7 +278,7 @@ docker build -t cacs:local .
 Maintainers: publish only the tested Linux/amd64 archive via **Promote tested
 Docker image** on the current tagged `main` commit. Verify the versioned image
 before separately approving promotion of its registry manifest to `latest`.
-See the [release checklist](docs/releases/v0.1.4-beta.md).
+See the [release checklist](docs/releases/v0.1.5-beta.md).
 
 ## License
 

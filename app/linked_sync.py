@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from vdirsyncer.vobject import Item
 
 from dup_cards import LOCAL, fold, parse, require_compatible
-from dup_write import matches
+from card_compare import differences
 from uid_links import read_links
 
 
@@ -79,8 +79,11 @@ class LinkedStorage:
             check_card(actual, uid)
             if not usable_etag(current) or (written and current != written):
                 raise ValueError('Linked contact changed after update')
-            if not matches(item.raw, {'raw': actual.raw}):
-                raise ValueError('Linked contact fields changed after update; held for review')
+            issues = differences(item.raw, actual.raw)
+            if issues:
+                # Only field names and fixed reasons may reach logs and notifications.
+                raise ValueError('Linked contact fields changed after update; held for review: '
+                                 + '; '.join(issues[:6]))
             self.updated_hashes[href] = actual.hash
         return current
 

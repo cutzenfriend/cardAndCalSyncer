@@ -40,6 +40,69 @@ class DuplicateRoutes(unittest.IsolatedAsyncioTestCase):
         service.blocked.return_value = True
         self.assertTrue(self.r.write_hold('p', 'one'))
 
+    async def test_release_routes_reserve_all_targets(self):
+        import json
+        cfg = self.r.store.get()
+        cfg['pairs']['p']['service'] = 'contacts'
+        self.r.store.save(cfg)
+        api = self.r.duplicates
+        service = api.service = Mock()
+        targets = {('p', 'one'), ('backup', 'copy')}
+        service.targets.return_value = targets
+        service.blocked.return_value = False
+        async def respond(cfg, action, data):
+            self.assertEqual(api.active, targets)
+            self.assertTrue(self.r.write_hold('backup', 'copy'))
+            return {'summary': action}
+        service.call = AsyncMock(side_effect=respond)
+        data = dict(pair='p', collection='one', id='a' * 64)
+        for action in ('release_preview', 'release'):
+            if action == 'release':
+                data.update(token='b' * 64, confirm=True)
+            req = Mock(headers={'content-type': 'application/json'}, json=AsyncMock(return_value=data))
+            try:
+                result = await self.main.duplicates_action(action, req, 'local')
+            except self.main.HTTPException as exc:
+                self.fail(exc.detail)
+            self.assertEqual(json.loads(result.body), {'summary': action})
+            self.assertFalse(api.active)
+            async with self.r._lock:
+                with self.assertRaisesRegex(ValueError, 'running'):
+                    await api.run(action, data)
+
+
+            service.blocked.side_effect = lambda pair, short: pair == 'backup'
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                await api.run(action, data)
+            service.blocked.side_effect = None
+        self.assertEqual(service.call.await_count, 2)
+
+    async def test_release_requires_one_link_and_strict_confirmation(self):
+        api = self.r.duplicates
+        service = api.service = Mock()
+        service.targets.return_value = [('p', 'one')]
+        service.blocked.return_value = False
+        service.call = AsyncMock()
+        link = dict(pair='p', collection='one', id='a' * 64)
+        with self.assertRaises(ValueError):  # calendar
+            await api.run('release_preview', link)
+        cfg = self.r.store.get()
+        cfg['pairs']['p']['service'] = 'contacts'
+        self.r.store.save(cfg)
+        for action in ('release_preview', 'release'):
+            data = link if action == 'release_preview' else dict(link, token='b' * 64, confirm=True)
+            invalid = [dict(collection='..'), dict(ids=[]), dict(pair='unknown')]
+            for key in ('id', 'token') if action == 'release' else ('id',):
+                invalid.extend({key: value} for value in (None, [], 'A'*64, '0'*63, 'g'*64, '1'*65))
+            if action == 'release':
+                invalid.extend(dict(confirm=value) for value in (False, None, 'true', 1))
+            for change in invalid:
+                with self.subTest(action=action, change=change), self.assertRaises(ValueError):
+                    await api.run(action, data | change)
+        service.targets.assert_not_called()
+        service.call.assert_not_awaited()
+
+
     async def test_confirmation_and_audit(self):
         api = self.r.duplicates
         service = api.service = Mock()

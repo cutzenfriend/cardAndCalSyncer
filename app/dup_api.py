@@ -14,6 +14,17 @@ log = logging.getLogger("cacs.duplicates")
 
 
 def validate(cfg, action, data):
+    if action in {"release_preview", "release"}:
+        fields = {"pair", "collection", "id"}
+        if action == "release":
+            if data.get("confirm") is not True:
+                raise ValueError("Confirm a valid preview first")
+            fields.update(("token", "confirm"))
+        if set(data) != fields:
+            raise ValueError("Select one held UID link")
+        for key in fields & {"id", "token"}:
+            if not isinstance(data[key], str) or not re.fullmatch(r"[0-9a-f]{64}", data[key]):
+                raise ValueError("Invalid UID link or preview reference")
     if action in WRITES | {"pin", "restore_preview"}:
         token = data.get("token")
         if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", token):
@@ -28,7 +39,7 @@ def validate(cfg, action, data):
             raise ValueError("Choose a protection setting")
     if action == "retention" and (type(data.get("days")) is not int or data["days"] < 1):
         raise ValueError("Choose a positive retention period in whole days")
-    if action in {"scan", "preview", "protect"}:
+    if action in {"scan", "preview", "protect", "release_preview", "release"}:
         for name in (data.get("pair"), data.get("collection")):
             if (not isinstance(name, str) or not name.strip() or name in (".", "..")
                     or any(c in name for c in "/\\\x00")):
@@ -130,6 +141,8 @@ class Maintenance:
             if not targets:
                 raise ValueError("No linked contact mappings")
             for pair, short in targets:
+                if action in {"release_preview", "release"} and service.blocked(pair, short):
+                    raise ValueError("Finish duplicate maintenance first")
                 if (job.linked_hold(pair, short)
                         or clear_journal.blocked(job.db.path, pair, short)
                         or repair_journal.unfinished(job.db.path, pair, short)):

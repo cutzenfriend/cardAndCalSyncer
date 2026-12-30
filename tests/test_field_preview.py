@@ -53,6 +53,17 @@ class FieldPreview(unittest.IsolatedAsyncioTestCase):
         self.assertIn('EMAIL;TYPE=HOME;TYPE=INTERNET: other@example.org (Personal)', first)
         self.assertIn('TEL;type="WORK,VOICE";LABEL="Desk: 1": tel:+49-123-45678 (Office)', first)
 
+    async def test_v014_preview_requires_rescan(self):
+        self.a.insert(card('2'))
+        token = (await self.preview())['token']
+        payload = json.loads(self.s.job(token)['payload'])
+        payload['preview_version'] = 1
+        with self.s.db() as db:
+            db.execute('UPDATE jobs SET payload=? WHERE token=?', (json.dumps(payload), token))
+        with self.assertRaisesRegex(ValueError, 'Preview expired'):
+            await self.request('apply', token=token)
+        self.assertIn('2', self.a)
+
     async def test_old_preview_requires_fresh_consent_but_old_jobs_resume(self):
         self.a.insert(card('2', 'NOTE:remember\r\n'))
         token = (await self.preview())['token']

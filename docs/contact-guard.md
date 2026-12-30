@@ -37,3 +37,22 @@ file to release one contact: it can also protect unrelated cards. If the
 review cannot safely reconcile a change, keep the mapping paused and retain
 both address books, the operation history and the complete status folder.
 Older versions may not honor these holds. Keep sync disabled during rollback.
+
+## Review a linked update
+
+A failed readback can follow a successful remote write. Zero confirmed updates
+in the run log does not mean the target was untouched. Pause scheduled sync and
+check both cards, including their labels and personal-card designation. Do not
+repeat the edit, run UID repair or merge the pair again to clear the warning.
+
+Under **Duplicates**, scan the two-way mapping. Held links are separate from
+duplicate groups: one card in each book is enough. Review any field differences.
+The comparison allows known representation changes, such as a full birthday
+written with or without date separators. A missing year, a changed label or a
+lost phone number is not a formatting change. Diagnostic messages omit values.
+
+Only preview release when both current cards are correct. A successful check
+compares the current shared fields, not a historical copy of the attempted write.
+Confirm the individual link to refresh local sync state without editing either
+provider. This does not release one-way backup holds. If the check fails, leave
+the hold in place. After an upgrade, discard old merge previews and rescan.

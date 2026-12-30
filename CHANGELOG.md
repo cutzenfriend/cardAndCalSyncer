@@ -4,6 +4,15 @@ What changed in each release, and why it matters. Dates are the day the release
 was published. While CaCs is in beta the patch number moves for everything;
 nothing here promises a stable interface yet.
 
+## v0.1.5-beta — 2026-12-30
+
+- Accept equivalent contact formats after linked updates and in merge previews.
+  Report unexpected differences by field and reason without logging values.
+- Review held UID links separately from duplicates. A five-minute preview and
+  fresh checks allow a single local release without editing either provider.
+  One-way backup holds remain in place.
+- Invalidate old merge previews. Already archived jobs can still be resumed.
+
 ## v0.1.4-beta — 2026-12-30
 
 - Avoid adding redundant email addresses and telephone numbers during a
