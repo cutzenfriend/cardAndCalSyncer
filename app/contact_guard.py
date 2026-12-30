@@ -17,7 +17,7 @@ def digest(*values):
     return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
 
-def inventory(a, b, kinds):
+def inventory(a, b, kinds, local=False):
     # Snapshot before rollback: the planner may produce no action at all for
     # a reused UID, or Update / ResolveConflict rather than Upload.
     status = a.status.parent
@@ -26,6 +26,12 @@ def inventory(a, b, kinds):
     for side, kind in zip((a, b), kinds):
         old = {uid: m for uid in previous if (m := side.status.get(uid))}
         new = {uid: m for uid in current if (m := side.status.get_new(uid))}
+        if local:
+            # Metadata from SQLite is detached. Compare replacements without
+            # pictures while keeping the on-disk status and ETags intact.
+            for records in (old, new):
+                for meta in records.values():
+                    meta.hash = side.shared_hash(meta.hash)
         result.append((kind, old, new, side))
     return result
 
@@ -37,18 +43,21 @@ def candidate(old, uid, meta):
     return not prior or prior.href != meta.href or prior.hash != meta.hash
 
 
-def replacements(books, recent):
+def replacements(books, recent, full=None):
     blocked = set()
     for index, (kind, old, new, side) in enumerate(books):
         _, peer_old, peer_new, _ = books[1 - index]
         owners = {m.href: uid for uid, m in old.items() if m.href}
         current_hrefs = {m.href for m in new.values() if m.href}
         by_hash, by_title = {}, {}
+        # A photo-only change can hide UID reuse in the projection.
+        # Select candidates by full content, then match shared fields.
+        _, prior, current, _ = (full or books)[index]
         for uid, meta in new.items():
             previous = owners.get(meta.href)
             if previous is not None and previous != uid:
                 blocked.update((previous, uid))
-            if not candidate(old, uid, meta):
+            if not candidate(prior, uid, current[uid]):
                 continue
             by_hash.setdefault(meta.hash, set()).add(uid)
             if recent:
@@ -63,8 +72,14 @@ def replacements(books, recent):
             # its pre-update hash. Also check the unchanged peer snapshot.
             before, after = peer_old.get(uid), peer_new.get(uid)
             # A fresh ETag alone does not mean the card's content changed.
-            if before and after and before.hash == after.hash:
-                matches.update(by_hash.get(after.hash, ()))
+            if before and after:
+                if before.hash == after.hash:
+                    matches.update(by_hash.get(after.hash, ()))
+                elif full and not side.projection(prior[uid].hash):
+                    # No historical shared fields and the peer changed too.
+                    # Its current content cannot rule out any replacement.
+                    for candidates in by_hash.values():
+                        matches.update(candidates)
             if not matches and recent:
                 matches = {ident for title, ids in by_title.items()
                            if digest(kind, uid, title) in recent for ident in ids}
@@ -115,7 +130,10 @@ def load_guard(path):
 
 def command(cfg, pair, collection, db, env, root):
     p = cfg["pairs"][pair]
+    policy = p.get('photo_policy', 'sync')
     if p.get("service") != "contacts":
+        if policy != 'sync':
+            raise ValueError('Photo policy requires a contact pair')
         return None
     accounts = [p["a"], p["b"]]
     kinds = [cfg["accounts"][key].get("kind") for key in accounts]
@@ -126,8 +144,14 @@ def command(cfg, pair, collection, db, env, root):
     if mirror:
         if not path.exists():
             return None
-    elif set(kinds) != {"icloud", "google"}:
-        return None
+    else:
+        if policy not in ('sync', 'local'):
+            raise ValueError('Invalid photo policy')
+        if set(kinds) != {"icloud", "google"}:
+            if policy == 'local':
+                raise ValueError('Local contact photos require iCloud and Google accounts')
+            return None
+        env['CACS_GUARD_PHOTO_POLICY'] = policy
     env["CACS_GUARD_MIRROR"] = "1" if mirror else "0"
     env["CACS_GUARD_KINDS"] = json.dumps(kinds)
     env["CACS_GUARD_PATH"] = str(path)
@@ -137,10 +161,13 @@ def command(cfg, pair, collection, db, env, root):
 
 
 @contextmanager
-def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False):
+def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False, photo_policy="sync"):
     # sync() materializes the full plan inside its status transaction before
     # the first write. Restore the previous status for both halves together.
-    from linked_sync import linked_sync
+    from linked_sync import linked_sync, without_photo
+    if photo_policy not in ('sync', 'local'):
+        raise ValueError('Invalid photo policy')
+    local = not mirror and photo_policy == "local"
     original = engine._get_actions
     held = set()
     saved = load_guard(path) if mirror or (path and path.exists()) else set()
@@ -149,6 +176,9 @@ def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False):
     def pending_put(link):
         # Persist before the request: even a killed subprocess or lost response
         # must leave both physical identities held on the next run.
+        if path is None:
+            yield
+            return
         from dup_local import atomic
         keys = {digest(ref['uid']) for ref in link.values()}
         keys.update(digest(kind, 'href', ref['href']) for kind, ref in link.items())
@@ -175,13 +205,36 @@ def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False):
                        if digest(uid) in saved}
             keys = set()
         else:
-            books = inventory(a, b, kinds)
-            blocked = replacements(books, recent or set())
+            books = inventory(a, b, kinds, local)
+            full = inventory(a, b, kinds) if local else None
+            blocked = replacements(books, recent or set(), full)
+            if local:
+                # Only after both fresh reads can we distinguish a stale 0.20
+                # destination hash from a silent edit. Linked cards already
+                # enforce strict ETags in prepare_new_status. No provider write
+                # is needed: the pending status contains both fresh hashes.
+                for index, (_, old, new, _) in enumerate(full):
+                    _, peer_old, peer_new, _ = full[1 - index]
+                    for uid in old.keys() & new.keys():
+                        prior, current = old[uid], new[uid]
+                        if (prior.href != current.href or prior.etag != current.etag
+                                or prior.hash == current.hash):
+                            continue
+                        before, after = peer_old.get(uid), peer_new.get(uid)
+                        if not (prior.hash and before and after and before.href == after.href
+                                and before.etag == after.etag
+                                and before.hash == after.hash == current.hash):
+                            raise ValueError('Contact changed without a new ETag')
+                # A photo transfer can be the only evidence of UID reuse.
+                blocked.update(replacements(full, recent or set()))
             # The translated inventory retains both hrefs, but the original
             # Google UID is no longer visible to quarantine().
             blocked.update(link['icloud']['uid'] for link in links
                            if digest(link['google']['uid']) in saved)
             keys = quarantine(books, saved, blocked)
+            if local:
+                # Preserve compatibility with pre-policy content holds.
+                keys.update(quarantine(full, saved, blocked))
         if path and keys - saved:
             saved.update(keys)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -196,11 +249,30 @@ def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False):
         held.update(action.ident for action in actions if action.ident in blocked)
         for uid in blocked:
             a.status.parent.rollback(uid)
-        yield from (action for action in actions if action.ident not in held)
+        for action in actions:
+            if action.ident in held:
+                continue
+            if local and isinstance(action, (engine.Update, engine.ResolveConflict)):
+                left, right = (side.status.get_new(action.ident) for side in (a, b))
+                if a.shared_hash(left.hash) == b.shared_hash(right.hash):
+                    continue
+                if isinstance(action, engine.ResolveConflict):
+                    # A legacy full hash cannot tell us whether only a picture
+                    # changed. Never let the configured winner discard an edit.
+                    for side in (a, b):
+                        old = side.status.get(action.ident)
+                        if old and not side.projection(old.hash):
+                            raise ValueError('Unknown contact photo baseline; review conflict')
+            if local and isinstance(action, engine.Upload):
+                # Upload records item.hash directly as the destination hash.
+                action.item = without_photo(action.item)
+                action.dest.storage.remember(action.item)
+            yield action
 
     engine._get_actions = plan
     try:
-        with linked_sync(engine, None if mirror else path, kinds, pending_put) as links:
+        with linked_sync(engine, None if mirror else path, kinds, pending_put,
+                         local=local) as links:
             yield held
     finally:
         engine._get_actions = original
@@ -212,6 +284,7 @@ if __name__ == "__main__":
     recent = set(json.loads(os.environ.pop("CACS_GUARD_RECENT")))
     sys.argv[0] = "vdirsyncer"
     with protect(path, recent, json.loads(os.environ.pop("CACS_GUARD_KINDS")),
+                 photo_policy=os.environ.pop("CACS_GUARD_PHOTO_POLICY", "sync"),
                  mirror=os.environ.pop("CACS_GUARD_MIRROR", "0") == "1") as held:
         try:
             app()

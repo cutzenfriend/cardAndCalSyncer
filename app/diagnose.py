@@ -58,6 +58,9 @@ def probe_hold(cfg, pair_id, collection):
     mappings = [m for m in pair.get('collections', []) if m[0] == collection]
     if len(mappings) != 1:
         return 'Missing or ambiguous contact mapping'
+    if (confgen.mapping_dirconf(mappings[0], pair)[0] == 'both'
+            and pair.get('photo_policy', 'sync') != 'sync'):
+        return 'Contact photo policy prevents upload probes'
     from dup_local import has_links
     if has_links(cfg, pair_id, collection):
         return 'Linked contacts present; upload probes disabled'

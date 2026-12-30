@@ -97,17 +97,54 @@ def field_key(field, version):
     return name, line
 
 
-def _index(raw, cross_book):
+def _mobile_key(field, version, counts):
+    _, value, line, group = field
+    identity = cards.identity('TEL', value)
+    if not identity or counts[identity] != 1 or not re.fullmatch(
+            r'(?:tel:)?\+?(?:[0-9]+|\([0-9]+\))(?:[ .-]?(?:[0-9]+|\([0-9]+\)))*',
+            value, re.I | re.ASCII):
+        return None
+    header = line[:-(len(value) + 1)]
+    if group:
+        header = header[len(group) + 1:]
+    # Keep numeric preference separate from TYPE=PREF; reject opaque parameters.
+    header, *params = header.split(';')
+    pref = None
+    type_count = value_count = 0
+    for param in params:
+        if re.fullmatch(r'PREF=(?:[1-9][0-9]?|100)', param, re.I | re.ASCII):
+            if pref:
+                return None
+            pref = param.split('=')[1]
+        else:
+            if param.upper().startswith('TYPE='):
+                type_count += 1 + param.count(',')
+            elif param.upper().startswith('VALUE='):
+                value_count += 1
+            header += ';' + param
+    endpoint = cards.endpoint(header + ':' + value, version)
+    if endpoint:
+        address, types = endpoint
+        if value_count > 1 or type_count != len(types) or (pref and 'PREF' in types):
+            return None
+        if 'CELL' in types and types <= {'CELL', 'VOICE', 'PREF'}:
+            return 'TEL', address, 'PREF' in types, pref
+
+
+def _index(raw, cross_book, photo_policy):
     fields = cards.parse(raw)
     uids = [value for name, value, _, _ in fields if name == 'UID']
     cards.require(len(uids) == 1 and uids[0].strip(), 'UID: missing or ambiguous')
     cards.require_compatible([fields])
     ignored = {'REV', 'PRODID'}
     if cross_book:
+        if photo_policy == 'local':
+            ignored.add('PHOTO')
         ignored |= {'UID', 'SOURCE'} | cards.ME
     by_name = defaultdict(Counter)
     version = next(value for name, value, _, _ in fields if name == 'VERSION')
     groups = defaultdict(Counter)
+    counts = Counter(cards.identity('TEL', value) for name, value, _, _ in fields if name == 'TEL')
     spellings = {}
     for field in fields:
         name, _, line, group = field
@@ -119,7 +156,8 @@ def _index(raw, cross_book):
                           'Ambiguous group spelling.')
         if name in ignored:
             continue
-        key = field_key(field, version)
+        mobile = _mobile_key(field, version, counts) if name == 'TEL' else None
+        key = mobile or field_key(field, version)
         by_name[name][key] += 1
         if group:
             groups[group][key] += 1
@@ -127,10 +165,11 @@ def _index(raw, cross_book):
     return by_name, bundles
 
 
-def differences(expected_raw: str, actual_raw: str, *, cross_book=False) -> list[str]:
+def differences(expected_raw: str, actual_raw: str, *, cross_book=False,
+                photo_policy='sync') -> list[str]:
     try:
-        left, old = _index(expected_raw, cross_book)
-        right, new = _index(actual_raw, cross_book)
+        left, old = _index(expected_raw, cross_book, photo_policy)
+        right, new = _index(actual_raw, cross_book, photo_policy)
     except cards.Invalid:
         return ['vCard: invalid format, UID, VERSION or PID']
     changed_groups = {key[0] for bundle in (old - new) | (new - old) for key, _ in bundle}
@@ -144,3 +183,44 @@ def differences(expected_raw: str, actual_raw: str, *, cross_book=False) -> list
         elif name in changed_groups:
             reasons.append(f'{label}: group changed')
     return reasons
+
+
+def _phone(field):
+    _, value, line, _ = field
+    types, prefs = [], []
+    header = line[:-(len(value) + 1)]
+    for param in re.findall(r';((?:"[^"]*"|[^;"])+)', header):
+        key, _, content = param.partition('=')
+        if key.upper() == 'TYPE':
+            for kind in content.upper().split(','):
+                kind = kind.strip('"')
+                if kind == 'PREF':
+                    prefs.append('Yes')
+                elif re.fullmatch('[A-Z0-9-]+', kind):
+                    types.append(kind)
+        elif key.upper() == 'PREF':
+            prefs.append(content if re.fullmatch('[1-9][0-9]?|100', content) else 'Unknown')
+    if (';ENCODING=' in header.upper() or ';VALUE=BINARY' in header.upper()
+            or not re.fullmatch(r'(?:tel:)?[+0-9*#(). /,-]+(?:;ext=[0-9]+)?', value, re.I | re.ASCII)):
+        value = 'Unsupported format'
+    return dict(number=value, types=types, pref=', '.join(prefs) or 'No')
+
+
+def contact_details(icloud_raw, google_raw, photo_policy):
+    """Private scan response only. Never return image content or references."""
+    details = {}
+    photos = []
+    for book, raw in [('icloud', icloud_raw), ('google', google_raw)]:
+        try:
+            fields = cards.parse(raw)
+        except cards.Invalid:
+            return {}
+        phones = [_phone(field) for field in fields if field[0] == 'TEL']
+        images = Counter(field_key(field, None) for field in fields if field[0] == 'PHOTO')
+        details[book] = dict(phones=phones, photo_count=images.total())
+        photos.append(images)
+    status = 'Same' if photos[0] == photos[1] else 'Different'
+    details['photo_status'] = status if any(photos) else 'None'
+    if photo_policy == 'local':
+        details['photo_status'] += ' · kept local'
+    return details

@@ -714,6 +714,11 @@ async def api_save_account(request: Request, _: str = Depends(require_api)):
     for pid, pair in cfg["pairs"].items():
         if acc_id not in (pair.get("a"), pair.get("b")):
             continue
+        if "kind" in changed and pair.get("photo_policy") == "local":
+            other = pair["b"] if pair["a"] == acc_id else pair["a"]
+            kinds = (acc.get("kind"), accounts.get(other, {}).get("kind"))
+            if kinds not in (("icloud", "google"), ("google", "icloud")):
+                raise HTTPException(409, "Local contact photos require iCloud and Google accounts")
         if (identity_changed or old.get("name") != acc.get("name")) and _clear_open(pid):
             raise HTTPException(409, "Finish Clear before changing this account")
         from dup_local import has_links
@@ -783,6 +788,23 @@ async def api_save_pair(request: Request, _: str = Depends(require_api)):
         "collections": collections,
         "labels": body.get("labels", pairs.get(pid, {}).get("labels", {})),
     }
+    previous = pairs.get(pid, {})
+    old_policy = previous.get("photo_policy", "sync")
+    policy = body.get("photo_policy", old_policy)
+    if policy not in ("sync", "local"):
+        raise HTTPException(400, "Invalid contact photo policy")
+    kinds = {cfg["accounts"][key].get("kind") for key in (a, b)}
+    if (updated["service"] == "contacts" and kinds == {"icloud", "google"}
+            and any(c[3] == "both" for c in collections)):
+        updated["photo_policy"] = policy
+    elif policy == "local":
+        raise HTTPException(400, "Local photos require a two-way iCloud and Google contact mapping")
+    if policy != old_policy:
+        _require_idle()
+    policy_only = (policy != old_policy and pid in pairs
+                   and _pair_binding(previous) == _pair_binding(updated)
+                   and all(confgen.mapping_dirconf(old, previous)[0] == new[3]
+                           for old, new in zip(previous.get("collections", []), collections)))
     _check_linked_pair(pid, updated)
     if pid in pairs and _repair_open(pid):
         if _pair_binding(updated) != _pair_binding(pairs[pid]):
@@ -796,7 +818,7 @@ async def api_save_pair(request: Request, _: str = Depends(require_api)):
     # (register=False, e.g. "Load collections") or when another op holds the
     # lock — otherwise this background discover grabs the lock and the caller's
     # very next request fails with "Another operation is running (0s)".
-    if pairs[pid]["collections"] and body.get("register", True) and not runner.busy:
+    if collections and not policy_only and body.get("register", True) and not runner.busy:
         _spawn(runner.discover(pid, list_all=False))  # register mappings
     return {"ok": True, "id": pid, "config": store.public_view()}
 

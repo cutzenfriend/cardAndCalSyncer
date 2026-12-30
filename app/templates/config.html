@@ -485,6 +485,17 @@ function renderPairs(){
           <div class="gc"><select data-p="a" aria-label="Side A">${accountOptions(p.a)}</select></div></div>
         <div class="gr narrowkeep"><div class="gl"><div class="gt">Side B</div></div>
           <div class="gc"><select data-p="b" aria-label="Side B">${accountOptions(p.b)}</select></div></div>
+        <div class="gr" data-photos>
+          <div class="gl"><div class="gt">Contact photos</div>
+            <div class="gs">Applies to two-way iCloud and Google mappings only. Keep local to prevent
+              photo transfers and keep existing photos on each side. One-way backups are unchanged.
+              Save before running sync or diagnostics. Until then, the previously saved setting applies.</div>
+          </div>
+          <div class="gc"><select data-p="photo_policy" aria-label="Contact photos">
+            <option value="sync">Sync photos</option>
+            <option value="local" ${p.photo_policy==='local'?'selected':''}>Keep local</option>
+          </select></div>
+        </div>
       </div>
 
       <div class="sectionhead" style="margin:18px 0 6px">
@@ -522,11 +533,21 @@ function renderPairs(){
       el.addEventListener(ev, ()=>{ CFG.pairs[pid][el.dataset.p]=el.value; markDirty(pid); });
     });
     renderMap(pid);
+    showPhotoSetting(pid);
     if(p._new) markDirty(pid);
   }
 }
 
+function supportsPhotos(p){
+  const kinds=[CFG.accounts[p.a]?.kind, CFG.accounts[p.b]?.kind];
+  return p.service==='contacts' && kinds.includes('icloud') && kinds.includes('google') &&
+    (p.collections||[]).some(c=>(c[3]||p.direction||'both')==='both');
+}
+function showPhotoSetting(pid){
+  $('pair-'+pid).querySelector('[data-photos]').style.display=supportsPhotos(CFG.pairs[pid])?'':'none';
+}
 function markDirty(pid){
+  showPhotoSetting(pid);
   const b=document.getElementById('save-'+pid);
   if(b){ b.classList.add('attention'); b.classList.remove('primary'); b.dataset.dirty='1'; }
   const sec=document.getElementById('pair-'+pid); if(sec) sec.classList.add('dirty');
@@ -617,11 +638,14 @@ async function diagnoseMapping(pid, i){
   }catch(e){ dlg.querySelector('#dg-msg').textContent=e.message; }
 }
 
-async function savePair(pid){
+function pairPayload(pid){
   const p=CFG.pairs[pid];
-  const payload={name:p.name,service:p.service,a:p.a,b:p.b,direction:p.direction||'both',
-                 conflict_resolution:p.conflict_resolution,collections:p.collections,labels:p.labels||{}};
-  if(!p._new) payload.id=pid;
+  return {id:p._new?undefined:pid,name:p.name,service:p.service,a:p.a,b:p.b,direction:p.direction||'both',
+          conflict_resolution:p.conflict_resolution,collections:p.collections,labels:p.labels||{},
+          photo_policy:supportsPhotos(p)?(p.photo_policy||'sync'):'sync'};
+}
+async function savePair(pid){
+  const payload=pairPayload(pid);
   try{ const r=await api('/api/pairs',{method:'POST',body:JSON.stringify(payload)});
        CFG=r.config; renderPairs(); toast('Pair saved');
   }catch(e){ toast(e.message,true); }
@@ -887,10 +911,7 @@ async function doDiscover(pid){
     // persist the current A/B/type first so discovery matches what's shown.
     // register:false → don't let the save spawn its own background discover,
     // which would hold the lock and make the discover below fail with 409.
-    const p=CFG.pairs[pid];
-    await api('/api/pairs',{method:'POST',body:JSON.stringify({id:pid,name:p.name,service:p.service,
-      a:p.a,b:p.b,direction:p.direction||'both',conflict_resolution:p.conflict_resolution,
-      collections:p.collections,labels:p.labels||{},register:false})});
+    await api('/api/pairs',{method:'POST',body:JSON.stringify({...pairPayload(pid),register:false})});
     const res=await api('/api/discover',{method:'POST',body:JSON.stringify({pair:pid})});
     discovered[pid]=res;
     note.textContent='';
