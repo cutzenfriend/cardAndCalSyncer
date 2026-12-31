@@ -4,7 +4,7 @@ CaCs syncs calendars and contacts between iCloud, Google and other CalDAV or
 CardDAV servers. Run one Docker container and use the web UI to map collections,
 choose one-way or two-way sync and review changes.
 
-[GitHub Releases](https://github.com/cutzenfriend/cardAndCalSyncer/releases) · [Install](#installation) · [Providers](#setting-up-providers) · [Duplicates](#reviewing-duplicate-contacts) · [Warnings](#warnings-and-limitations) · [Screenshots](#screenshots) · [v0.1.7-beta release notes](docs/releases/v0.1.7-beta.md) · [Changelog](CHANGELOG.md)
+[GitHub Releases](https://github.com/cutzenfriend/cardAndCalSyncer/releases) · [Install](#installation) · [Providers](#setting-up-providers) · [Duplicates](#reviewing-duplicate-contacts) · [Warnings](#warnings-and-limitations) · [Screenshots](#screenshots) · [v0.1.8-beta release notes](docs/releases/v0.1.8-beta.md) · [Changelog](CHANGELOG.md)
 
 > [!WARNING]
 > **CaCs writes to live accounts.** A wrong direction, mapping or repair can
@@ -15,12 +15,12 @@ choose one-way or two-way sync and review changes.
 
 Use Docker Compose on Linux/amd64. Save this as `docker-compose.yml` in a new
 folder. It pins the [Docker Hub image](https://hub.docker.com/r/cutzenfriend/cardandcalsyncer)
-to `v0.1.7-beta`. No `.env` file is required.
+to `v0.1.8-beta`. No `.env` file is required.
 
 ```yaml
 services:
   cacs:
-    image: cutzenfriend/cardandcalsyncer:v0.1.7-beta
+    image: cutzenfriend/cardandcalsyncer:v0.1.8-beta
     container_name: cacs
     restart: unless-stopped
     ports:
@@ -145,6 +145,24 @@ fields allow a local status refresh without a write. Uncertain contacts are held
 while unrelated changes can proceed. Check the run warnings and scan the pair
 in **Duplicates**. An ETag hold is not a UID link release. Do not clear the
 sync state or run UID repair to bypass it.
+
+Pause scheduling before reviewing **ETag holds**. For an eligible contact,
+preview the configured conflict winner (the mapping overrides the pair).
+Check the direction: confirming can replace shared fields on the other card,
+including target-only notes, labels and numbers. Both originals are saved
+before a write in `/data/backups/duplicates/etag-*.json` (private plain text,
+not listed or pruned by the merge archive UI; secure these files and manage
+their retention separately). Keep local preserves the target photo. If both cards already
+show the intended information, you can instead explicitly accept their current
+representations without writing either book. This records differences as the
+baseline, not a permanent field exclusion: future edits can overwrite them.
+Do not accept missing data. Review again after any interrupted write. Missing,
+ambiguous or independently held identities are not routine conflicts. Neither
+option releases one-way backup holds. With older holds, the original guard
+cannot distinguish a previous UID hold on the same contact. A separate
+confirmation also releases that possible hold. Cancel if the identity is
+uncertain. Avoid concurrent edits: a provider that reuses ETags can hide an
+edit between the last read and a conditional write.
 
 **If a linked update is held**, pause sync and check both cards. In **Duplicates**,
 scan the two-way mapping and look for **Held UID links**, even if there are no
@@ -286,7 +304,7 @@ FastAPI schedules [vdirsyncer](https://github.com/pimutils/vdirsyncer) runs and 
 ## Build from source
 
 ```sh
-git clone --branch v0.1.7-beta https://github.com/cutzenfriend/cardAndCalSyncer.git
+git clone --branch v0.1.8-beta https://github.com/cutzenfriend/cardAndCalSyncer.git
 cd cardAndCalSyncer
 docker build -t cacs:local .
 ```
@@ -296,7 +314,7 @@ Docker image** on the current tagged `main` commit. Verify the versioned image
 before separately approving promotion of its registry manifest to `latest`.
 Publish the reviewed notes as a regular GitHub release marked Latest, keeping
 `-beta` in the tag and title. Verify `/releases/latest` resolves to that tag.
-This is independent of the Docker tag. See the [release checklist](docs/releases/v0.1.7-beta.md).
+This is independent of the Docker tag. See the [release checklist](docs/releases/v0.1.8-beta.md).
 
 ## License
 

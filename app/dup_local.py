@@ -177,7 +177,7 @@ class Local:
         stamp = self.guard.stat()
         return stamp.st_ino, stamp.st_ctime_ns
 
-    def release_link(self, uid, endpoints, status, links, guard, keys, revision):
+    def release_link(self, uid, endpoints, status, links, guard, keys, revision, *, grants=frozenset()):
         def unchanged():
             return (self.links() == links and load_guard(self.guard) == guard
                     and self.guard_revision() == revision)
@@ -191,13 +191,22 @@ class Local:
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             require(self.review_status(db) == status and unchanged(), 'Mapping changed. Scan again.')
+            if self.pairs[self.scope[0]].get('photo_policy') == 'local':
+                # A photo-only edit before the next scan still needs the shared
+                # baseline of each newly accepted full hash.
+                from linked_sync import without_photo
+                db.execute('CREATE TABLE IF NOT EXISTS photo_projection '
+                           '(full_hash TEXT PRIMARY KEY, shared_hash TEXT NOT NULL)')
+                db.executemany('INSERT OR REPLACE INTO photo_projection VALUES (?, ?)',
+                               [(Item(c['raw']).hash, without_photo(Item(c['raw'])).hash)
+                                for c in endpoints])
             changed = db.execute('UPDATE status SET hash_a=?,hash_b=?,etag_a=?,etag_b=? WHERE ident=?',
                                  (*row[3:], uid))
             require(changed.rowcount == 1 and self.review_status(db) == {**status, uid: row},
                     'Status validation failed.')
         require(unchanged(), 'Contact hold changed. Scan again.')
         # Content fingerprints can belong to other contacts. Never clear them.
-        remaining = sorted(guard - keys)
+        remaining = sorted((guard - keys) | grants)
         atomic(self.guard, json.dumps(remaining).encode() if remaining else None)
 
     def reconcile(self,payload,rows):

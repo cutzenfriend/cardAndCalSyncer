@@ -108,7 +108,38 @@ def equivalent_to_stable_peer(full, index, uid):
             and not differences(left.raw, right.raw, cross_book=True, photo_policy='local'))
 
 
-def quarantine(books, saved, blocked):
+def reviewed_content(uid, kind, href, value):
+    # The second key lets a later quarantine invalidate grants without
+    # recovering any earlier UID or href from the opaque guard file.
+    return {digest('etag-return-v1', uid, kind, href, value),
+            digest('etag-reviewed-v1', kind, value)}
+
+
+def content_owner(uid, kind, href, value):
+    return digest('hold-owner-v1', kind, value, uid, href)
+
+
+def content_origin(saved, uid, kind, href, value):
+    # Never infer ownership from the current inventory: the original card
+    # may have disappeared. Unknown pre-upgrade keys remain unowned.
+    if digest(kind, 'content', value) not in saved:
+        return 'new'
+    if digest('etag-revoked-v1', kind, value) in saved:
+        return 'foreign'
+    if content_owner(uid, kind, href, value) in saved:
+        return 'own'
+    if digest('hold-tracked-v1', kind, value) in saved:
+        return 'foreign'
+    return 'unknown'
+
+
+def owns_grant(saved, uid, kind, old, new, value):
+    return (uid in old and uid in new and old[uid].href and old[uid].href == new[uid].href
+            and reviewed_content(uid, kind, old[uid].href, value) <= saved
+            and content_origin(saved, uid, kind, old[uid].href, value) == 'own')
+
+
+def quarantine(books, saved, blocked, linked=()):
     # Rollback removes the replacement from vdirsyncer's status. Remember
     # provider-local resource and content fingerprints independently of it.
     for kind, old, new, _ in books:
@@ -116,12 +147,23 @@ def quarantine(books, saved, blocked):
             if digest(uid) in saved or (meta.href and digest(kind, "href", meta.href) in saved):
                 blocked.add(uid)
         present = {meta.hash for uid, meta in new.items() if uid in blocked}
+        returning = {}
         for uid, meta in new.items():
             if not candidate(old, uid, meta):
                 continue
             value = meta.hash
-            if value not in present and digest(kind, "content", value) in saved:
+            if digest(kind, 'content', value) not in saved:
+                continue
+            if digest('etag-reviewed-v1', kind, value) in saved:
+                if uid not in linked and owns_grant(saved, uid, kind, old, new, value):
+                    returning[uid] = value
+                else:
+                    blocked.add(uid)
+            elif value not in present:
                 blocked.add(uid)
+        if returning:
+            held_values = {records[u].hash for records in (old, new) for u in blocked.intersection(records)}
+            blocked.update(u for u, value in returning.items() if value in held_values)
 
     keys = {digest(uid) for uid in blocked}
     for kind, old, new, _ in books:
@@ -131,6 +173,46 @@ def quarantine(books, saved, blocked):
                 if meta.href:
                     keys.add(digest(kind, "href", meta.href))
                 keys.add(digest(kind, "content", meta.hash))
+    return keys
+
+
+def etag_provenance(books, saved, blocked, etags, overlapping, kinds):
+    # Check both snapshots, even unchanged hashes that quarantine ignores.
+    # Persist collisions before another held identity can disappear.
+    fresh = {u for u in etags if not etag_markers(saved, u, kinds)}
+    overlapping.update(u for u in etags if digest('etag-overlap-v1', u) in saved
+                       or (u in fresh and digest(u) in saved))
+    origins = set()
+    owners = {}
+    for kind, old, new, _ in books:
+        for records in (old, new):
+            for uid in blocked.intersection(records):
+                meta = records[uid]
+                identity = uid, meta.href
+                owner = owners.setdefault((kind, meta.hash), identity)
+                if owner != identity:
+                    overlapping.update({uid, owner[0]} & etags)
+                origin = content_origin(saved, uid, kind, meta.href, meta.hash)
+                origins.add((uid, kind, meta.href, meta.hash, origin))
+                if uid in etags and (origin == 'foreign' or
+                        (origin == 'unknown' and (uid in fresh or digest('etag-isolated-v1', uid) in saved)) or
+                        (uid in fresh and digest(kind, 'href', meta.href) in saved)):
+                    overlapping.add(uid)
+        overlapping.update(u for u in etags if u in old and u in new and old[u].href != new[u].href)
+    # Only an isolated repeat hold may retain its own grants. Wait until
+    # both books and both hash representations have been checked for overlap.
+    # A legacy hold may retain proven fingerprints without being promoted
+    # to an isolated hold. Never assign an owner to a pre-existing key.
+    isolated = etags - overlapping
+    keys = ({digest('etag-isolated-v1', u) for u in fresh & isolated}
+            | {digest('etag-overlap-v1', u) for u in overlapping})
+    for uid, kind, href, value, origin in origins:
+        if origin == 'new':
+            keys.add(digest('hold-tracked-v1', kind, value))
+            if uid in isolated and href:
+                keys.add(content_owner(uid, kind, href, value))
+        elif origin == 'foreign' or (uid not in isolated and origin == 'own'):
+            keys.add(digest('etag-revoked-v1', kind, value))
     return keys
 
 
@@ -258,11 +340,18 @@ def protect(path=None, recent=None, kinds=("icloud", "google"), mirror=False, ph
             # Google UID is no longer visible to quarantine().
             blocked.update(link['icloud']['uid'] for link in links
                            if digest(link['google']['uid']) in saved)
+            # A review may release ETag keys, never an independent UID hold.
+            # Retain evidence from the planner before adding ETag holds.
+            overlapping = blocked & etag_blocked
             blocked.update(etag_blocked)
-            keys = quarantine(books, saved, blocked)
+            linked = {link['icloud']['uid'] for link in links}
+            keys = quarantine(books, saved, blocked, linked)
             if local:
                 # Preserve compatibility with pre-policy content holds.
-                keys.update(quarantine(full, saved, blocked))
+                keys.update(quarantine(full, saved, blocked, linked))
+            if blocked:
+                keys.update(etag_provenance(books + (full or []), saved, blocked,
+                                            etag_blocked, overlapping, kinds))
         if etag_keys and not path:
             raise ValueError('Cannot persist contact ETag hold')
         keys.update(etag_keys)

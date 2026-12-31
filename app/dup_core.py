@@ -248,6 +248,10 @@ class Service(Journal):
                 local = Local(cfg,scope)
                 if action in ('scan', 'preview'):
                     links = local.links()
+                if action in ('etag_preview', 'etag_resolve'):
+                    from etag_review import review
+                    require(not any(self.blocked(*t) for t in targets), 'Finish duplicate maintenance first.')
+                    return await review(self, local, rows, targets, binding, action, data, books)
                 if action in ('release_preview', 'release'):
                     from link_review import review
                     return review(self, local, rows, targets, binding, action, data)
@@ -257,7 +261,13 @@ class Service(Journal):
                     held = [entry for entry, _ in held_links(self, local, links, rows, targets)]
                     # Show the broken link without offering incomplete merge groups.
                     incomplete = held and missing_endpoint(links, rows)
-                    return dict(held_links=held, etag_holds=list(etag_holds(local, rows, links, policy)),
+                    etags = list(etag_holds(local, rows, links, policy))
+                    if etags and not incomplete and not any(self.blocked(*t) for t in targets):
+                        from etag_review import options
+                        choices = options(local, rows, links, policy)
+                        for entry in etags:
+                            entry.update(choices.get(entry['uid'], {}))
+                    return dict(held_links=held, etag_holds=etags,
                                 groups=[] if incomplete else [g for g,_ in groups(rows, links, local_photos=local_photos)],
                                 backups=[f'{p} / {c}' for p,c in targets[1:]])
                 if action == 'restore_preview':
