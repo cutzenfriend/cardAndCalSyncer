@@ -530,8 +530,8 @@ def duplicates_page(request: Request, _: str = Depends(require_page)):
 
 @app.post("/api/duplicates/{action}")
 async def duplicates_action(action: str, request: Request, _: str = Depends(require_api)):
-    from dup_api import WRITES, LOCAL
-    if action not in WRITES | LOCAL | {"scan", "preview", "restore_preview", "protect", "release_preview", "release"}:
+    from dup_api import WRITES, LOCAL, REVIEWS
+    if action not in WRITES | LOCAL | {"scan", "preview", "restore_preview", "protect"} | REVIEWS:
         raise HTTPException(404, "Unknown operation")
     if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
         raise HTTPException(403, "Same-origin requests only")

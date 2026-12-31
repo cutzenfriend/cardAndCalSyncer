@@ -44,17 +44,26 @@
     $('plan').replaceChildren();
   }
   $('plan').oncancel = discardPlan;
-  function confirmPlan(action, title, {token, summary, changes}, target = {}) {
+  function confirmPlan(action, title, {token, summary, changes}, target = {}, legacy = false) {
     const dialog = $('plan');
     const heading = node('h2', title + ' preview');
     heading.id = 'plan-title';
     const list = node('ul');
     changes.forEach(change => list.append(node('li', change)));
     const controls = node('div', null, 'dup-row');
-    controls.append(button('Cancel', discardPlan), button('Confirm ' + title.toLowerCase(), () => {
+    const acknowledgement = node('input');
+    acknowledgement.type = 'checkbox';
+    const confirm = button('Confirm ' + title.toLowerCase(), () => {
+      if (legacy && !acknowledgement.checked) return;
+      if (legacy) target.confirm_legacy = true;
       discardPlan();
       run(async () => {
         reset();
+        if (action === 'etag_resolve') {
+          const result = await post(action, {...target, token, confirm:true});
+          await scan();
+          return result.summary || result.message;
+        }
         if (action === 'release') return (await post(action, {...target, token, confirm:true})).summary;
         try {
           const result = await post(action, {token, confirm:true});
@@ -63,8 +72,17 @@
           throw Error(await refreshAfter(error.message + ' Check history before retrying.'));
         }
       });
-    }, 'danger filled'));
+    }, 'danger filled');
+    controls.append(button('Cancel', discardPlan), confirm);
     dialog.replaceChildren(heading, node('p', summary), list, controls);
+    if (legacy) {
+      const notice = node('label');
+      notice.append(acknowledgement, ' I verified the same person and UID in both books. ' +
+        'I also authorize releasing any older UID hold on this contact. If unsure, cancel.');
+      controls.before(notice);
+      confirm.disabled = true;
+      acknowledgement.onchange = () => { confirm.disabled = !acknowledgement.checked; };
+    }
     dialog.showModal();
   }
 
@@ -214,17 +232,44 @@
     }
     return box;
   }
+  function etagHold({label, book, uid, differences, id, winner, can_resolve, can_accept, legacy}) {
+    const box = node('article');
+    const provider = book === 'icloud' ? 'iCloud' : 'Google';
+    box.append(node('h3', label), node('p', `${provider} · UID: ${uid}`),
+               node('p', differences.join(' · ') || 'No current field differences.'));
+    if ((can_resolve !== true && can_accept !== true) || typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id) ||
+        !['icloud', 'google'].includes(winner)) return box;
+    const source = winner === 'icloud' ? 'iCloud' : 'Google';
+    const destination = winner === 'icloud' ? 'Google' : 'iCloud';
+    const preview = (mode, title, warning) => run(async () => {
+      const target = {...scope(), id, mode};
+      const plan = await post('etag_preview', target);
+      if (typeof plan.token !== 'string' || !plan.token.trim() || typeof plan.summary !== 'string' ||
+          !Array.isArray(plan.changes) || !plan.changes.every(change => typeof change === 'string')) {
+        throw Error('Invalid ETag preview. Scan again.');
+      }
+      plan.changes.unshift(`${label} · ${provider} UID: ${uid}`, warning);
+      confirmPlan('etag_resolve', title, plan, target, legacy === true);
+    });
+    const actions = node('div', null, 'dup-row');
+    if (can_resolve === true) {
+      actions.append(button(`Preview ${source} priority`, () => preview('winner', 'Priority',
+        differences.length ? `${source} will overwrite ${destination}. Values found only on ${destination} may be lost.`
+          : 'No provider changes.'), 'small'));
+    }
+    if (can_accept === true) {
+      actions.append(button('Preview local acceptance', () => preview('accept', 'Local acceptance',
+        'Only accept provider-specific formatting if both cards already look identical. ' +
+        'No data will be transferred. Real differences may remain unsynced.'), 'small'));
+    }
+    box.append(actions);
+    return box;
+  }
   async function scan(focus) {
     const data = await post('scan', scope());
     groups = data.groups;
     const holds = data.etag_holds || [];
-    $('etag-list').replaceChildren(...holds.map(({label, book, uid, differences}) => {
-      const box = node('article');
-      const provider = book === 'icloud' ? 'iCloud' : 'Google';
-      box.append(node('h3', label), node('p', `${provider} · UID: ${uid}`),
-                 node('p', differences.join(' · ') || 'No current field differences.'));
-      return box;
-    }));
+    $('etag-list').replaceChildren(...holds.map(etagHold));
     $('etag-holds').hidden = !holds.length;
     const links = data.held_links || [];
     $('links').replaceChildren(...links.map(heldLink));

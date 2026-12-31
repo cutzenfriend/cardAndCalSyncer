@@ -1,6 +1,7 @@
 """Conservative read-back comparison. Never expose contact data in diagnostics."""
 import base64
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from datetime import date
 
@@ -22,10 +23,13 @@ def _date(value):
         return 'partial', date(2000, *map(int, match.groups()))
 
 
-def _components(name, value):
+def _components(name, value, *, nfc=False):
     # Preserve escapes, including literal backslashes before a delimiter.
     parts = ['']
     for token in re.findall(r'\\.|[^\\;]+|.', value):
+        # A combining mark after an escaped newline must not compose with its n.
+        if nfc and not token.startswith('\\'):
+            token = unicodedata.normalize('NFC', token)
         if token == ';' and name != 'NOTE':
             parts.append('')
         else:
@@ -69,7 +73,7 @@ def _photo(params, value):
         return None
 
 
-def field_key(field, version):
+def field_key(field, version, *, cross_book=False):
     """Hashable field identity; the caller owns group association."""
     name, value, line, group = field
     if group:
@@ -88,7 +92,7 @@ def field_key(field, version):
     if name in {'ADR', 'N', 'ORG', 'NOTE'} and re.fullmatch(
             r'(?:;TYPE=[A-Z0-9-]+(?:,[A-Z0-9-]+)*)*', params, re.I | re.ASCII):
         types = sorted(params.upper().replace(';TYPE=', ',').split(',')[1:])
-        return name, tuple(types), _components(name, value)
+        return name, tuple(types), _components(name, value, nfc=cross_book and name == 'NOTE')
     if name == 'URL' and re.fullmatch(r'https?://[a-z0-9.-]+(?::[0-9]+)?/?', value,
                                       re.ASCII | re.I):
         return name, params, value.lower().removesuffix('/')
@@ -97,14 +101,16 @@ def field_key(field, version):
     return name, line
 
 
-def _mobile_key(field, version, counts):
+def _mobile_key(field, version, counts, *, cross_book):
     _, value, line, group = field
+    header = line[:-(len(value) + 1)]
+    if cross_book:
+        value = re.sub(r'(?<=[0-9]) {2,}(?=[0-9])', ' ', value)
     identity = cards.identity('TEL', value)
     if not identity or counts[identity] != 1 or not re.fullmatch(
             r'(?:tel:)?\+?(?:[0-9]+|\([0-9]+\))(?:[ .-]?(?:[0-9]+|\([0-9]+\)))*',
             value, re.I | re.ASCII):
         return None
-    header = line[:-(len(value) + 1)]
     if group:
         header = header[len(group) + 1:]
     # Keep numeric preference separate from TYPE=PREF; reject opaque parameters.
@@ -156,8 +162,8 @@ def _index(raw, cross_book, photo_policy):
                           'Ambiguous group spelling.')
         if name in ignored:
             continue
-        mobile = _mobile_key(field, version, counts) if name == 'TEL' else None
-        key = mobile or field_key(field, version)
+        mobile = _mobile_key(field, version, counts, cross_book=cross_book) if name == 'TEL' else None
+        key = mobile or field_key(field, version, cross_book=cross_book)
         by_name[name][key] += 1
         if group:
             groups[group][key] += 1

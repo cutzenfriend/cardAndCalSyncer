@@ -9,19 +9,27 @@ import clear_journal
 import repair_journal
 
 WRITES = {"apply", "resume", "restore"}
+ETAG_REVIEW = {"etag_preview", "etag_resolve"}
+REVIEWS = ETAG_REVIEW | {"release_preview", "release"}
 LOCAL = {"history", "retention", "pin"}
 log = logging.getLogger("cacs.duplicates")
 
 
 def validate(cfg, action, data):
-    if action in {"release_preview", "release"}:
+    if action in REVIEWS:
         fields = {"pair", "collection", "id"}
-        if action == "release":
+        if action in ETAG_REVIEW:
+            if data.get("mode") not in ("winner", "accept"):
+                raise ValueError("Select a resolution mode")
+            fields.add("mode")
+            if action == "etag_resolve" and data.get("confirm_legacy") is True:
+                fields.add("confirm_legacy")
+        if action in ("release", "etag_resolve"):
             if data.get("confirm") is not True:
                 raise ValueError("Confirm a valid preview first")
             fields.update(("token", "confirm"))
         if set(data) != fields:
-            raise ValueError("Select one held UID link")
+            raise ValueError("Select one held contact")
         for key in fields & {"id", "token"}:
             if not isinstance(data[key], str) or not re.fullmatch(r"[0-9a-f]{64}", data[key]):
                 raise ValueError("Invalid UID link or preview reference")
@@ -39,7 +47,7 @@ def validate(cfg, action, data):
             raise ValueError("Choose a protection setting")
     if action == "retention" and (type(data.get("days")) is not int or data["days"] < 1):
         raise ValueError("Choose a positive retention period in whole days")
-    if action in {"scan", "preview", "protect", "release_preview", "release"}:
+    if action in {"scan", "preview", "protect"} | REVIEWS:
         for name in (data.get("pair"), data.get("collection")):
             if (not isinstance(name, str) or not name.strip() or name in (".", "..")
                     or any(c in name for c in "/\\\x00")):
@@ -141,7 +149,7 @@ class Maintenance:
             if not targets:
                 raise ValueError("No linked contact mappings")
             for pair, short in targets:
-                if action in {"release_preview", "release"} and service.blocked(pair, short):
+                if action in REVIEWS and service.blocked(pair, short):
                     raise ValueError("Finish duplicate maintenance first")
                 if (job.linked_hold(pair, short)
                         or clear_journal.blocked(job.db.path, pair, short)

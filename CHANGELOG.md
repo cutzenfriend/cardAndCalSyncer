@@ -4,6 +4,13 @@ What changed in each release, and why it matters. Dates are the day the release
 was published. While CaCs is in beta the patch number moves for everything;
 nothing here promises a stable interface yet.
 
+## v0.1.8-beta — 2026-12-31
+
+- Resolve eligible ETag holds individually in Duplicates. Preview the mapping’s
+  conflict winner or accept both current representations without a remote write.
+- Protect independent UID holds, keep local photos separate and compare more
+  equivalent contact representations without ignoring unknown properties.
+
 ## v0.1.7-beta — 2026-12-30
 
 - Keep other contacts syncing when an ordinary contact changes without a new

@@ -80,6 +80,77 @@ class DuplicateBrowser(unittest.TestCase):
         panel.wait_for(state='hidden')
         self.assertNotIn('Sam', panel.text_content())
 
+    def scan_etag(self, **options):
+        hold = dict(book='icloud', uid='u1', label='Sam <img>', differences=['TEL changed'],
+                    id='a'*64, winner='google', can_resolve=True, can_accept=False)
+        hold.update(options)
+        self.responses['scan'].update(groups=[], etag_holds=[hold, dict(hold, id='b'*64, can_resolve=False, can_accept=False)])
+        self.responses['etag_preview'] = dict(token='c'*64, summary='Review <img>', changes=['TEL <em>'])
+        self.button('Scan').click()
+        self.page.get_by_text('No duplicates found.').wait_for()
+
+    def test_etag_priority(self):
+        self.scan_etag()
+        self.assertEqual(self.page.locator('#etag-list button').count(), 1)
+        preview = self.button('Preview Google priority')
+        preview.click()
+        dialog = self.page.locator('#plan')
+        dialog.wait_for()
+        target = dict(**SCOPE, id='a'*64, mode='winner')
+        self.assertEqual(self.calls[-1], ('etag_preview', target))
+        for text in ('Sam <img>', 'u1', 'Review <img>', 'TEL <em>', 'Google', 'iCloud', 'lost'):
+            self.assertIn(text, dialog.inner_text())
+        self.assertEqual(dialog.locator('img, em').count(), 0)
+        self.button('Cancel').click()
+        self.assertNotIn('etag_resolve', dict(self.calls))
+        self.responses['etag_preview']['token'] = 'd'*64
+        preview.click()
+        self.responses['scan']['etag_holds'] = []
+        self.button('Confirm priority').click()
+        self.page.get_by_text('No duplicates found.').wait_for()
+        self.assertEqual(self.calls[-2:], [('etag_resolve', dict(**target, token='d'*64, confirm=True)),
+                                           ('scan', SCOPE)])
+        self.assertFalse(self.page.locator('#etag-holds').is_visible())
+
+    def test_etag_legacy(self):
+        self.scan_etag(can_accept=True, legacy=True)
+        for attempt in range(2):
+            self.button('Preview local acceptance').click()
+            dialog = self.page.locator('#plan')
+            dialog.wait_for()
+            confirm = self.button('Confirm local acceptance')
+            self.assertTrue(confirm.is_disabled())
+            self.assertIn('older UID hold', dialog.inner_text())
+            dialog.get_by_role('checkbox').check()
+            if not attempt:
+                self.button('Cancel').click()
+        confirm.click()
+        self.page.get_by_text('No duplicates found.').wait_for()
+        self.assertEqual(self.calls[-2][0], 'etag_resolve')
+        self.assertIs(self.calls[-2][1]['confirm_legacy'], True)
+
+    def test_etag_accept_only(self):
+        self.scan_etag(can_accept=True, can_resolve=False)
+        self.assertEqual(self.page.locator('#etag-list button').count(), 1)
+        self.assertTrue(self.button('Preview local acceptance').is_visible())
+
+    def test_etag_accept(self):
+        self.scan_etag(can_accept=True, winner='icloud')
+        self.assertEqual(self.page.locator('#etag-list button').count(), 2)
+        self.assertTrue(self.button('Preview iCloud priority').is_visible())
+        self.button('Preview local acceptance').click()
+        dialog = self.page.locator('#plan')
+        dialog.wait_for()
+        target = dict(**SCOPE, id='a'*64, mode='accept')
+        self.assertEqual(self.calls[-1], ('etag_preview', target))
+        for text in ('look identical', 'provider-specific', 'No data will be transferred', 'unsynced'):
+            self.assertIn(text, dialog.inner_text())
+        self.assertNotIn('etag_resolve', dict(self.calls))
+        self.button('Confirm local acceptance').click()
+        self.page.get_by_text('No duplicates found.').wait_for()
+        self.assertEqual(self.calls[-2:], [('etag_resolve', dict(**target, token='c'*64, confirm=True)),
+                                           ('scan', SCOPE)])
+
     def scan_held(self):
         link = dict(id='a'*64, label='Alex <img>', icloud_uid='apple-1', google_uid='google-2',
                     differences=[], can_release=True)
